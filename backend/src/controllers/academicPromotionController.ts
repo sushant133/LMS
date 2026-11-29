@@ -38,8 +38,14 @@ export const getPromotionPreview = asyncHandler(async (req: Request, res: Respon
     typeof req.query.academicSessionBs === "string" && req.query.academicSessionBs.trim()
       ? req.query.academicSessionBs.trim()
       : DEFAULT_ACADEMIC_YEAR_BS;
+  const batchId = typeof req.query.batchId === "string" ? req.query.batchId.trim() : "";
+  const yearId = typeof req.query.yearId === "string" ? req.query.yearId.trim() : "";
+  const isObjectId = (value: string) => /^[a-f\d]{24}$/i.test(value);
+  if ((batchId && !isObjectId(batchId)) || (yearId && !isObjectId(yearId))) {
+    throw new ApiError(400, "Invalid batch or year");
+  }
 
-  const preview = await buildPromotionPreview({ schoolId, academicSessionBs });
+  const preview = await buildPromotionPreview({ schoolId, academicSessionBs, batchId, yearId });
   return sendSuccess(res, "Promotion preview generated", preview);
 });
 
@@ -76,9 +82,11 @@ export const runPromotion = asyncHandler(async (req: Request, res: Response) => 
     throw new ApiError(401, "Authentication required");
   }
 
-  const { promotion, feeStructuresCreated } = await executePromotion({
+  const { promotion, feeStructuresCreated, subjectsAllotted } = await executePromotion({
     schoolId,
     academicSessionBs: payload.academicSessionBs,
+    batchId: payload.batchId,
+    yearId: payload.yearId,
     promotedBy: req.user.userId,
     promotedByName,
     remarks: payload.remarks
@@ -99,7 +107,8 @@ export const runPromotion = asyncHandler(async (req: Request, res: Response) => 
         outcome: group.outcome,
         studentCount: group.studentCount
       })),
-      feeStructuresCreated
+      feeStructuresCreated,
+      subjectsAllotted
     }
   });
 
@@ -122,6 +131,7 @@ export const runPromotion = asyncHandler(async (req: Request, res: Response) => 
     {
       promotion,
       feeStructuresCreated,
+      subjectsAllotted,
       notificationMessage: message
     },
     201
@@ -140,6 +150,7 @@ export const rollbackPromotion = asyncHandler(async (req: Request, res: Response
 
   const { promotion, restoredStudents } = await rollbackLatestPromotion({
     schoolId,
+    promotionId: payload.promotionId,
     rolledBackBy: req.user.userId,
     rolledBackByName,
     remarks: payload.remarks
@@ -165,7 +176,7 @@ export const rollbackPromotion = asyncHandler(async (req: Request, res: Response
     await notifyAcademicPromotionStakeholders({
       schoolId: schoolId.toString(),
       title: "Academic Promotion Rolled Back",
-      message: `The most recent academic promotion for session ${promotion.academicSessionBs} was rolled back. ${restoredStudents} student record(s) were restored.`,
+      message: `Academic promotion (${promotion.groups.map((g) => `${g.batchName}: ${g.previousYearName}`).join(", ") || "all batches"}) for session ${promotion.academicSessionBs} was rolled back. ${restoredStudents} student record(s) were restored.`,
       promotionId: promotion._id,
       academicSessionBs: promotion.academicSessionBs
     });

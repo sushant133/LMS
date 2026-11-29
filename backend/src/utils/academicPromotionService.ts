@@ -10,9 +10,12 @@ import { DEFAULT_ACADEMIC_YEAR_BS, NON_PROMOTABLE_STUDENT_STATUSES } from "@phit
 import { AcademicPromotion } from "../models/AcademicPromotion.js";
 import { Batch } from "../models/Batch.js";
 import { FeeStructure } from "../models/FeeStructure.js";
+import { MasterSubject } from "../models/MasterSubject.js";
 import { Student } from "../models/Student.js";
+import { Subject } from "../models/Subject.js";
 import { Year } from "../models/Year.js";
 import { ApiError } from "./apiError.js";
+import { provisionSubjectsForBatch } from "./masterSubjectProvisioning.js";
 import { getTodayBs } from "./nepaliDate.js";
 import { getSessionOption, withTransaction } from "./transaction.js";
 
@@ -21,11 +24,15 @@ type ObjectIdLike = Types.ObjectId | string;
 interface BuildPreviewOptions {
   schoolId: ObjectIdLike;
   academicSessionBs?: string;
+  batchId?: string;
+  yearId?: string;
 }
 
 interface ExecutePromotionOptions {
   schoolId: ObjectIdLike;
   academicSessionBs: string;
+  batchId: string;
+  yearId: string;
   promotedBy: ObjectIdLike;
   promotedByName: string;
   remarks?: string;
@@ -33,6 +40,7 @@ interface ExecutePromotionOptions {
 
 interface RollbackPromotionOptions {
   schoolId: ObjectIdLike;
+  promotionId?: string;
   rolledBackBy: ObjectIdLike;
   rolledBackByName: string;
   remarks?: string;
@@ -63,6 +71,8 @@ const serializePromotion = (doc: {
   _id: { toString(): string };
   schoolId: { toString(): string };
   academicSessionBs: string;
+  batchId?: { toString(): string } | null;
+  yearId?: { toString(): string } | null;
   promotionDate: Date;
   promotedBy: { toString(): string };
   promotedByName: string;
@@ -85,6 +95,8 @@ const serializePromotion = (doc: {
     _id: asString(doc._id),
     schoolId: asString(doc.schoolId),
     academicSessionBs: doc.academicSessionBs,
+    batchId: doc.batchId ? asString(doc.batchId) : undefined,
+    yearId: doc.yearId ? asString(doc.yearId) : undefined,
     promotionDate: (doc.promotionDate ?? new Date()).toISOString(),
     promotedBy: asString(doc.promotedBy),
     promotedByName: doc.promotedByName,
@@ -122,6 +134,7 @@ const buildGroupsFromStudents = (params: {
     academicStatus?: string | null;
     batchId?: ObjectIdLike | null;
     yearId?: ObjectIdLike | null;
+    rollNumber?: number | null;
     user?: { fullName?: string } | null;
   }>;
   yearsById: Map<string, { _id: { toString(): string }; name: string; level: number; batchId: ObjectIdLike }>;
@@ -217,6 +230,7 @@ const buildGroupsFromStudents = (params: {
       newYearId: nextYear?._id.toString(),
       newYearName: isFinalYear ? "Passed Out" : nextYear!.name,
       newLevel: isFinalYear ? undefined : nextYear!.level,
+      previousRollNumber: typeof student.rollNumber === "number" ? student.rollNumber : undefined,
       previousStatus: status,
       newStatus,
       batchId,
@@ -381,68 +395,105 @@ const ensureFeeStructuresForPromotion = async (
   return created;
 };
 
-export const buildPromotionPreview = async (
-  options: BuildPreviewOptions
-): Promise<AcademicPromotionPreview> => {
-  const schoolId = options.schoolId;
-  const academicSessionBs = options.academicSessionBs?.trim() || DEFAULT_ACADEMIC_YEAR_BS;
+const ACTIVE_STATUS_FILTER = [
+  { academicStatus: "ACTIVE" },
+  { academicStatus: { $exists: false } },
+  { academicStatus: null }
+];
 
-  const [batches, years, students, existingPromotion] = await Promise.all([
-    Batch.find({ schoolId }).lean(),
-    Year.find({ schoolId }).lean(),
-    Student.find({
-      schoolId,
-      $or: [{ academicStatus: "ACTIVE" }, { academicStatus: { $exists: false } }, { academicStatus: null }]
-    })
-      .populate("user", "fullName")
-      .lean(),
-    AcademicPromotion.findOne({ schoolId, academicSessionBs, status: "COMPLETED" }).lean()
-  ]);
-
-  const batchesById = new Map(batches.map((batch) => [batch._id.toString(), batch]));
-  const yearsById = new Map(
-    years.map((year) => [
-      year._id.toString(),
-      {
-        _id: year._id,
-        name: year.name,
-        level: year.level,
-        batchId: year.batchId
-      }
-    ])
-  );
-  const yearsByBatchLevel = new Map<string, Map<number, { _id: { toString(): string }; name: string; level: number }>>();
-  for (const year of years) {
-    const batchKey = year.batchId.toString();
-    if (!yearsByBatchLevel.has(batchKey)) {
-      yearsByBatchLevel.set(batchKey, new Map());
-    }
-    yearsByBatchLevel.get(batchKey)!.set(year.level, {
-      _id: year._id,
-      name: year.name,
-      level: year.level
-    });
-  }
-
+/**
+ * Load the selected batch + year and build its promotion groups.
+ * Students already moved by a completed promotion in the same session are excluded,
+ * so a batch can never be promoted twice in one session (e.g. 1st → 2nd → 3rd).
+ */
+const loadScopedGroups = async (params: {
+  schoolId: ObjectIdLike;
+  academicSessionBs: string;
+  batchId: string;
+  yearId: string;
+}): Promise<{
+  groups: AcademicPromotionGroupSummary[];
+  validationErrors: string[];
+  validationWarnings: string[];
+  existingPromotionId?: string;
+}> => {
+  const { schoolId, academicSessionBs, batchId, yearId } = params;
   const validationErrors: string[] = [];
   const validationWarnings: string[] = [];
 
-  if (batches.filter((b) => b.isActive !== false).length === 0) {
-    validationErrors.push("No active student batches found.");
-  }
+  const [batch, years, selectedYear, existingPromotion, sessionPromotions] = await Promise.all([
+    Batch.findOne({ _id: batchId, schoolId }).lean(),
+    Year.find({ schoolId, batchId }).lean(),
+    Year.findOne({ _id: yearId, schoolId }).lean(),
+    AcademicPromotion.findOne({ schoolId, academicSessionBs, batchId, yearId, status: "COMPLETED" })
+      .select("_id")
+      .lean(),
+    AcademicPromotion.find({
+      schoolId,
+      academicSessionBs,
+      status: "COMPLETED",
+      "groups.batchId": batchId
+    })
+      .select("groups.students.studentId")
+      .lean()
+  ]);
 
-  if (years.length === 0) {
-    validationErrors.push("Required academic year configuration is missing.");
+  if (!batch) {
+    return { groups: [], validationErrors: ["Selected batch was not found."], validationWarnings };
   }
-
+  if (!selectedYear || asString(selectedYear.batchId) !== batchId) {
+    return {
+      groups: [],
+      validationErrors: ["Selected year does not belong to the selected batch."],
+      validationWarnings
+    };
+  }
+  if (batch.isActive === false) {
+    validationErrors.push(`Batch ${batch.name} is inactive.`);
+  }
+  if (selectedYear.name === "Ended") {
+    validationErrors.push(`"Ended" is a placement year and cannot be promoted.`);
+  }
   if (existingPromotion) {
     validationErrors.push(
-      `A completed promotion already exists for academic session ${academicSessionBs}. Rollback the latest promotion before promoting again for this session.`
+      `${batch.name} · ${selectedYear.name} was already promoted for session ${academicSessionBs}. Roll it back first to promote again.`
     );
   }
 
-  const { groups, validationErrors: groupErrors, validationWarnings: groupWarnings } = buildGroupsFromStudents({
-    students: students as Array<{
+  const alreadyPromotedIds = new Set<string>();
+  for (const promotion of sessionPromotions) {
+    for (const group of promotion.groups ?? []) {
+      for (const student of group.students ?? []) {
+        alreadyPromotedIds.add(asString(student.studentId));
+      }
+    }
+  }
+
+  const students = await Student.find({ schoolId, batchId, yearId, $or: ACTIVE_STATUS_FILTER })
+    .populate("user", "fullName")
+    .lean();
+
+  const eligibleStudents = students.filter((student) => !alreadyPromotedIds.has(student._id.toString()));
+  const skippedAlreadyPromoted = students.length - eligibleStudents.length;
+  if (skippedAlreadyPromoted > 0) {
+    validationWarnings.push(
+      `${skippedAlreadyPromoted} student(s) skipped (already promoted in session ${academicSessionBs}).`
+    );
+  }
+
+  const yearsById = new Map(
+    years.map((year) => [
+      year._id.toString(),
+      { _id: year._id, name: year.name, level: year.level, batchId: year.batchId }
+    ])
+  );
+  const levelMap = new Map<number, { _id: { toString(): string }; name: string; level: number }>();
+  for (const year of years) {
+    levelMap.set(year.level, { _id: year._id, name: year.name, level: year.level });
+  }
+
+  const built = buildGroupsFromStudents({
+    students: eligibleStudents as Array<{
       _id: { toString(): string };
       admissionNumber: string;
       academicStatus?: string | null;
@@ -451,75 +502,244 @@ export const buildPromotionPreview = async (
       user?: { fullName?: string } | null;
     }>,
     yearsById,
-    yearsByBatchLevel,
-    batchesById
+    yearsByBatchLevel: new Map([[batchId, levelMap]]),
+    batchesById: new Map([[batchId, batch]])
   });
 
-  validationErrors.push(...groupErrors);
-  validationWarnings.push(...groupWarnings);
+  return {
+    groups: built.groups,
+    validationErrors: [...validationErrors, ...built.validationErrors],
+    validationWarnings: [...validationWarnings, ...built.validationWarnings],
+    existingPromotionId: existingPromotion?._id.toString()
+  };
+};
+
+/**
+ * Roll numbers are unique per batch + year. When students move into a year that
+ * already has students, keep each one's preferred roll if it is free there,
+ * otherwise give the next free number after the highest in use.
+ * `movers` are the students being moved (their own current rolls are ignored).
+ */
+const assignRollNumbers = async (params: {
+  schoolId: ObjectIdLike;
+  batchId: string;
+  targetYearId: string;
+  movers: Array<{ studentId: string; preferredRoll?: number }>;
+  session: ClientSession | null;
+}): Promise<Map<string, number>> => {
+  const moverIds = params.movers.map((m) => m.studentId);
+  const occupantsQuery = Student.find({
+    schoolId: params.schoolId,
+    batchId: params.batchId,
+    yearId: params.targetYearId,
+    _id: { $nin: moverIds }
+  }).select("rollNumber");
+  const occupants = params.session ? await occupantsQuery.session(params.session).lean() : await occupantsQuery.lean();
+
+  const taken = new Set(occupants.map((s) => Number(s.rollNumber ?? 0)));
+  const assigned = new Map<string, number>();
+  const needsNew: string[] = [];
+
+  // Lowest preferred rolls first so ordering stays natural
+  const sorted = [...params.movers].sort((a, b) => (a.preferredRoll ?? 0) - (b.preferredRoll ?? 0));
+  for (const mover of sorted) {
+    const roll = mover.preferredRoll;
+    if (typeof roll === "number" && roll > 0 && !taken.has(roll)) {
+      taken.add(roll);
+      assigned.set(mover.studentId, roll);
+    } else {
+      needsNew.push(mover.studentId);
+    }
+  }
+
+  let next = Math.max(0, ...taken) + 1;
+  for (const studentId of needsNew) {
+    while (taken.has(next)) next += 1;
+    taken.add(next);
+    assigned.set(studentId, next);
+  }
+  return assigned;
+};
+
+/**
+ * Subjects a promoted group will study next year. Students see subjects through
+ * Subject.yearIds, so moving their yearId switches subjects automatically; any
+ * Master Subject for that level not yet created for this year is allotted on promote.
+ */
+const countNextYearSubjects = async (
+  schoolId: ObjectIdLike,
+  groups: AcademicPromotionGroupSummary[]
+): Promise<{ total: number; toAllot: number } | null> => {
+  const target = groups.find((g) => g.outcome === "PROMOTED" && g.newYearId && g.newLevel);
+  if (!target) {
+    return null;
+  }
+
+  const [existing, masters] = await Promise.all([
+    Subject.find({ schoolId, yearIds: target.newYearId, isActive: { $ne: false } })
+      .select("masterSubjectId")
+      .lean(),
+    MasterSubject.find({ schoolId, isActive: true, yearLevel: target.newLevel }).select("_id").lean()
+  ]);
+
+  const existingMasterIds = new Set(
+    existing.map((s) => (s.masterSubjectId ? s.masterSubjectId.toString() : "")).filter(Boolean)
+  );
+  const toAllot = masters.filter((m) => !existingMasterIds.has(m._id.toString())).length;
+  return { total: existing.length + toAllot, toAllot };
+};
+
+export const buildPromotionPreview = async (
+  options: BuildPreviewOptions
+): Promise<AcademicPromotionPreview> => {
+  const schoolId = options.schoolId;
+  const academicSessionBs = options.academicSessionBs?.trim() || DEFAULT_ACADEMIC_YEAR_BS;
+  const batchId = options.batchId?.trim() || "";
+  const yearId = options.yearId?.trim() || "";
+
+  if (!batchId || !yearId) {
+    return {
+      academicSessionBs,
+      batchId: batchId || undefined,
+      yearId: yearId || undefined,
+      canPromote: false,
+      totalStudents: 0,
+      groups: [],
+      validationErrors: [],
+      validationWarnings: [],
+      batchesDetected: 0,
+      feeStructuresToEnsure: 0
+    };
+  }
+
+  const { groups, validationErrors, validationWarnings, existingPromotionId } = await loadScopedGroups({
+    schoolId,
+    academicSessionBs,
+    batchId,
+    yearId
+  });
 
   const totalStudents = groups.reduce((sum, group) => sum + group.studentCount, 0);
-  if (totalStudents === 0 && !existingPromotion) {
-    validationErrors.push("No eligible students found for promotion.");
+  if (totalStudents === 0 && validationErrors.length === 0) {
+    validationErrors.push("No eligible active students in the selected batch and year.");
   }
 
   const feeStructuresToEnsure = await countMissingFeeStructures(schoolId, groups);
-
   if (feeStructuresToEnsure > 0) {
     validationWarnings.push(
-      `${feeStructuresToEnsure} promoted year(s) have no active fee structure; structures will be cloned from the previous year when available.`
+      `The next year has no active fee structure; it will be cloned from the current year when available.`
+    );
+  }
+
+  for (const group of groups) {
+    if (group.outcome !== "PROMOTED" || !group.newYearId) continue;
+    // Preview uses only the first 5 snapshots later, but roll checks need everyone.
+    const rolls = await assignRollNumbers({
+      schoolId,
+      batchId,
+      targetYearId: group.newYearId,
+      movers: group.students.map((s) => ({ studentId: s.studentId, preferredRoll: s.previousRollNumber })),
+      session: null
+    });
+    const changed = group.students.filter((s) => rolls.get(s.studentId) !== s.previousRollNumber).length;
+    if (changed > 0) {
+      validationWarnings.push(
+        `${changed} student(s) will get a new roll number because ${group.newYearName} already uses theirs.`
+      );
+    }
+  }
+
+  const subjects = await countNextYearSubjects(schoolId, groups);
+  if (subjects && subjects.total === 0) {
+    validationWarnings.push(
+      `No subjects are configured for ${groups[0]?.newYearName ?? "the next year"}. Add Master Subjects for that year so students get subjects after promotion.`
     );
   }
 
   return {
     academicSessionBs,
+    batchId,
+    yearId,
     canPromote: validationErrors.length === 0 && totalStudents > 0,
     totalStudents,
     groups: groups.map((group) => ({
       ...group,
-      // Keep payload lighter for preview UI; full snapshots still available on execute history
+      // Keep payload lighter for preview UI; full snapshots are stored on execute
       students: group.students.slice(0, 5)
     })),
     validationErrors,
     validationWarnings,
-    existingPromotionId: existingPromotion?._id.toString(),
+    existingPromotionId,
     batchesDetected: new Set(groups.map((g) => g.batchId)).size,
-    feeStructuresToEnsure
+    feeStructuresToEnsure,
+    nextYearSubjectCount: subjects?.total,
+    subjectsToAllot: subjects?.toAllot
   };
 };
 
 export const executePromotion = async (
   options: ExecutePromotionOptions
-): Promise<{ promotion: AcademicPromotionRecord; feeStructuresCreated: number }> => {
-  const preview = await buildPromotionPreview({
+): Promise<{
+  promotion: AcademicPromotionRecord;
+  feeStructuresCreated: number;
+  subjectsAllotted: number;
+}> => {
+  const scoped = await loadScopedGroups({
     schoolId: options.schoolId,
-    academicSessionBs: options.academicSessionBs
+    academicSessionBs: options.academicSessionBs,
+    batchId: options.batchId,
+    yearId: options.yearId
   });
 
-  if (!preview.canPromote) {
-    throw new ApiError(400, preview.validationErrors.join(" ") || "Promotion validation failed");
+  if (scoped.validationErrors.length > 0) {
+    throw new ApiError(400, scoped.validationErrors.join(" "));
   }
-
-  // Rebuild full groups with complete student snapshots for persistence
-  const fullPreviewSource = await rebuildFullGroups(options.schoolId);
-  if (fullPreviewSource.groups.length === 0) {
-    throw new ApiError(400, "No eligible students found for promotion.");
+  const totalStudents = scoped.groups.reduce((sum, g) => sum + g.studentCount, 0);
+  if (totalStudents === 0) {
+    throw new ApiError(400, "No eligible active students in the selected batch and year.");
   }
 
   return withTransaction(async (session) => {
     const feeStructuresCreated = await ensureFeeStructuresForPromotion(
       options.schoolId,
-      fullPreviewSource.groups,
+      scoped.groups,
       options.academicSessionBs,
       session
     );
+
+    // Auto-allot next-year subjects (from Master Subjects) before students move,
+    // so their portal, attendance, exams and homework show the new subjects at once.
+    const subjectsToAllot = (await countNextYearSubjects(options.schoolId, scoped.groups))?.toAllot ?? 0;
+    if (subjectsToAllot > 0) {
+      await provisionSubjectsForBatch(
+        options.schoolId as Types.ObjectId,
+        options.batchId as unknown as Types.ObjectId,
+        session
+      );
+    }
 
     // Graduation date stamped here so Passed-Out Students can show it without
     // walking the promotion history for every row.
     const passedOutAt = new Date();
     const passedOutAtBs = getTodayBs();
 
-    const bulkOps = fullPreviewSource.groups.flatMap((group) =>
+    // The next year may already hold students (e.g. repeaters or an earlier
+    // intake), so promoted students get a roll number that is free there.
+    for (const group of scoped.groups) {
+      if (group.outcome !== "PROMOTED" || !group.newYearId) continue;
+      const rolls = await assignRollNumbers({
+        schoolId: options.schoolId,
+        batchId: options.batchId,
+        targetYearId: group.newYearId,
+        movers: group.students.map((s) => ({ studentId: s.studentId, preferredRoll: s.previousRollNumber })),
+        session
+      });
+      for (const student of group.students) {
+        student.newRollNumber = rolls.get(student.studentId);
+      }
+    }
+
+    const bulkOps = scoped.groups.flatMap((group) =>
       group.students.map((student) => {
         if (student.outcome === "PASSED_OUT") {
           return {
@@ -543,6 +763,7 @@ export const executePromotion = async (
                 yearId: student.newYearId
                   ? (student.newYearId as unknown as Types.ObjectId)
                   : undefined,
+                ...(typeof student.newRollNumber === "number" ? { rollNumber: student.newRollNumber } : {}),
                 academicStatus: "ACTIVE" as StudentAcademicStatus
               }
             }
@@ -555,36 +776,31 @@ export const executePromotion = async (
       await Student.bulkWrite(bulkOps as Parameters<typeof Student.bulkWrite>[0], getSessionOption(session));
     }
 
-    // Mark batches fully graduated when every remaining student is non-active
-    const batchIds = [...new Set(fullPreviewSource.groups.map((g) => g.batchId))];
-    for (const batchId of batchIds) {
-      const stillActive = await Student.countDocuments(
-        {
-          schoolId: options.schoolId,
-          batchId,
-          $or: [{ academicStatus: "ACTIVE" }, { academicStatus: { $exists: false } }, { academicStatus: null }]
-        },
+    // Mark the batch fully graduated when every remaining student is non-active
+    const stillActive = await Student.countDocuments(
+      { schoolId: options.schoolId, batchId: options.batchId, $or: ACTIVE_STATUS_FILTER },
+      getSessionOption(session)
+    );
+    if (stillActive === 0) {
+      await Batch.updateOne(
+        { _id: options.batchId, schoolId: options.schoolId },
+        { $set: { isActive: false } },
         getSessionOption(session)
       );
-      if (stillActive === 0) {
-        await Batch.updateOne(
-          { _id: batchId, schoolId: options.schoolId },
-          { $set: { isActive: false } },
-          getSessionOption(session)
-        );
-      }
     }
 
     const promotionPayload = {
       schoolId: options.schoolId,
       academicSessionBs: options.academicSessionBs,
+      batchId: options.batchId,
+      yearId: options.yearId,
       promotionDate: new Date(),
       promotedBy: options.promotedBy,
       promotedByName: options.promotedByName,
       remarks: options.remarks?.trim() || undefined,
       status: "COMPLETED" as const,
-      totalStudents: fullPreviewSource.totalStudents,
-      groups: fullPreviewSource.groups
+      totalStudents,
+      groups: scoped.groups
     };
 
     const promotionDoc = session
@@ -593,102 +809,75 @@ export const executePromotion = async (
 
     return {
       promotion: serializePromotion(promotionDoc as never),
-      feeStructuresCreated
+      feeStructuresCreated,
+      subjectsAllotted: subjectsToAllot
     };
   });
-};
-
-const rebuildFullGroups = async (
-  schoolId: ObjectIdLike
-): Promise<{ groups: AcademicPromotionGroupSummary[]; totalStudents: number }> => {
-  const [batches, years, students] = await Promise.all([
-    Batch.find({ schoolId }).lean(),
-    Year.find({ schoolId }).lean(),
-    Student.find({
-      schoolId,
-      $or: [{ academicStatus: "ACTIVE" }, { academicStatus: { $exists: false } }, { academicStatus: null }]
-    })
-      .populate("user", "fullName")
-      .lean()
-  ]);
-
-  const batchesById = new Map(batches.map((batch) => [batch._id.toString(), batch]));
-  const yearsById = new Map(
-    years.map((year) => [
-      year._id.toString(),
-      {
-        _id: year._id,
-        name: year.name,
-        level: year.level,
-        batchId: year.batchId
-      }
-    ])
-  );
-  const yearsByBatchLevel = new Map<string, Map<number, { _id: { toString(): string }; name: string; level: number }>>();
-  for (const year of years) {
-    const batchKey = year.batchId.toString();
-    if (!yearsByBatchLevel.has(batchKey)) {
-      yearsByBatchLevel.set(batchKey, new Map());
-    }
-    yearsByBatchLevel.get(batchKey)!.set(year.level, {
-      _id: year._id,
-      name: year.name,
-      level: year.level
-    });
-  }
-
-  const { groups, validationErrors } = buildGroupsFromStudents({
-    students: students as Array<{
-      _id: { toString(): string };
-      admissionNumber: string;
-      academicStatus?: string | null;
-      batchId?: ObjectIdLike | null;
-      yearId?: ObjectIdLike | null;
-      user?: { fullName?: string } | null;
-    }>,
-    yearsById,
-    yearsByBatchLevel,
-    batchesById
-  });
-
-  if (validationErrors.length > 0) {
-    throw new ApiError(400, validationErrors.join(" "));
-  }
-
-  return {
-    groups,
-    totalStudents: groups.reduce((sum, g) => sum + g.studentCount, 0)
-  };
 };
 
 export const rollbackLatestPromotion = async (
   options: RollbackPromotionOptions
 ): Promise<{ promotion: AcademicPromotionRecord; restoredStudents: number }> => {
-  const latest = await AcademicPromotion.findOne({
-    schoolId: options.schoolId,
-    status: "COMPLETED"
-  }).sort({ createdAt: -1 });
+  const latest = options.promotionId
+    ? await AcademicPromotion.findOne({
+        _id: options.promotionId,
+        schoolId: options.schoolId,
+        status: "COMPLETED"
+      })
+    : await AcademicPromotion.findOne({
+        schoolId: options.schoolId,
+        status: "COMPLETED"
+      }).sort({ createdAt: -1 });
 
   if (!latest) {
     throw new ApiError(404, "No completed promotion found to roll back.");
   }
 
-  // Ensure this is still the most recent completed promotion
+  const groups = (latest.toObject().groups ?? []) as unknown as AcademicPromotionGroupSummary[];
+  const batchIds = [...new Set(groups.map((g) => asString(g.batchId as unknown as ObjectIdLike)))];
+
+  // A promotion can only be undone if no later promotion moved the same batch again
   const newer = await AcademicPromotion.findOne({
     schoolId: options.schoolId,
     status: "COMPLETED",
-    createdAt: { $gt: latest.createdAt }
+    createdAt: { $gt: latest.createdAt },
+    "groups.batchId": { $in: batchIds }
   }).lean();
 
   if (newer) {
-    throw new ApiError(400, "Only the most recent completed promotion can be rolled back.");
+    throw new ApiError(
+      400,
+      "A newer promotion exists for this batch. Roll back the most recent promotion of this batch first."
+    );
   }
 
   return withTransaction(async (session) => {
-    const groups = (latest.toObject().groups ?? []) as unknown as AcademicPromotionGroupSummary[];
+    // Restore original roll numbers (recorded since per-batch promotion); if one was
+    // taken in the meantime, the next free number is used instead.
+    const restoredRolls = new Map<string, number>();
+    for (const group of groups) {
+      if (group.outcome !== "PROMOTED" || !group.previousYearId) continue;
+      const movers = (group.students ?? [])
+        .filter((s) => typeof s.previousRollNumber === "number")
+        .map((s) => ({
+          studentId: asString(s.studentId as unknown as ObjectIdLike),
+          preferredRoll: s.previousRollNumber
+        }));
+      if (movers.length === 0) continue;
+      const rolls = await assignRollNumbers({
+        schoolId: options.schoolId,
+        batchId: asString(group.batchId as unknown as ObjectIdLike),
+        targetYearId: asString(group.previousYearId as unknown as ObjectIdLike),
+        movers,
+        session
+      });
+      rolls.forEach((roll, id) => restoredRolls.set(id, roll));
+    }
+
     const bulkOps = groups.flatMap((group) =>
       (group.students ?? []).map((student) => {
         const previousStatus = (student.previousStatus || "ACTIVE") as StudentAcademicStatus;
+        const restoredRoll = restoredRolls.get(asString(student.studentId as unknown as ObjectIdLike));
         return {
           updateOne: {
             filter: { _id: student.studentId, schoolId: options.schoolId },
@@ -697,6 +886,7 @@ export const rollbackLatestPromotion = async (
                 yearId: student.previousYearId
                   ? (student.previousYearId as unknown as Types.ObjectId)
                   : undefined,
+                ...(typeof restoredRoll === "number" ? { rollNumber: restoredRoll } : {}),
                 academicStatus: previousStatus
               },
               // Student is active again, so the graduation stamp must go with it.
@@ -715,7 +905,6 @@ export const rollbackLatestPromotion = async (
       await Student.bulkWrite(bulkOps as Parameters<typeof Student.bulkWrite>[0], getSessionOption(session));
     }
 
-    const batchIds = [...new Set(groups.map((g) => asString(g.batchId as unknown as ObjectIdLike)))];
     if (batchIds.length > 0) {
       await Batch.updateMany(
         { _id: { $in: batchIds }, schoolId: options.schoolId },

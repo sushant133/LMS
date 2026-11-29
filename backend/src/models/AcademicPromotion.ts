@@ -16,6 +16,8 @@ const studentSnapshotSchema = new Schema(
     newYearId: { type: Schema.Types.ObjectId, ref: "Year" },
     newYearName: { type: String },
     newLevel: { type: Number },
+    previousRollNumber: { type: Number },
+    newRollNumber: { type: Number },
     previousStatus: { type: String, enum: STUDENT_ACADEMIC_STATUSES, required: true },
     newStatus: { type: String, enum: STUDENT_ACADEMIC_STATUSES, required: true },
     batchId: { type: Schema.Types.ObjectId, ref: "Batch", required: true },
@@ -46,6 +48,9 @@ const academicPromotionSchema = new Schema(
   {
     schoolId: { type: Schema.Types.ObjectId, ref: "School", required: true, index: true },
     academicSessionBs: { type: String, required: true, trim: true },
+    // Scope: one batch + one year per promotion (absent on legacy whole-institution runs)
+    batchId: { type: Schema.Types.ObjectId, ref: "Batch" },
+    yearId: { type: Schema.Types.ObjectId, ref: "Year" },
     promotionDate: { type: Date, required: true, default: () => new Date() },
     promotedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
     promotedByName: { type: String, required: true },
@@ -62,8 +67,9 @@ const academicPromotionSchema = new Schema(
 );
 
 academicPromotionSchema.index({ schoolId: 1, createdAt: -1 });
+// One completed promotion per session + batch + year (legacy runs have no batch/year)
 academicPromotionSchema.index(
-  { schoolId: 1, academicSessionBs: 1, status: 1 },
+  { schoolId: 1, academicSessionBs: 1, batchId: 1, yearId: 1, status: 1 },
   { unique: true, partialFilterExpression: { status: "COMPLETED" } }
 );
 

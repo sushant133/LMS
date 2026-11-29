@@ -831,7 +831,7 @@ export const getParentPortal = asyncHandler(async (req: Request, res: Response) 
 
   const { FeeCollection } = await import("../models/FeeCollection.js");
   const { StudentScholarshipAward } = await import("../models/StudentScholarshipAward.js");
-  const { buildProgramYearFeeSummary } = await import("../utils/accountingCalculations.js");
+  const { buildStudentFeePosition } = await import("../utils/accountingCalculations.js");
 
   const children = await Promise.all(
     students.map(async (student) => {
@@ -883,22 +883,21 @@ export const getParentPortal = asyncHandler(async (req: Request, res: Response) 
         }
       });
 
-      const totalPaidNpr = collections.reduce((s, c) => s + (c.amountPaidNpr ?? 0), 0);
-      const totalScholarshipNpr = collections.reduce((s, c) => s + (c.scholarshipNpr ?? 0), 0);
       const planned = {
         1: Number((student as { year1FeeNpr?: number }).year1FeeNpr) || 0,
         2: Number((student as { year2FeeNpr?: number }).year2FeeNpr) || 0,
         3: Number((student as { year3FeeNpr?: number }).year3FeeNpr) || 0
       };
-      const yearWiseWithPlan = buildProgramYearFeeSummary(
+      // Same calculation as Student Fee Records / Student Ledger, so parents see matching figures.
+      const feePosition = buildStudentFeePosition(
         collections as unknown as Array<Record<string, unknown>>,
         awards as unknown as Array<Record<string, unknown>>,
         planned
       );
-      const feesDueFromPlan = yearWiseWithPlan.reduce(
-        (s, y) => s + Number(y.remainingNpr || 0),
-        0
-      );
+      const yearWiseWithPlan = feePosition.years;
+      const totalPaidNpr = feePosition.totals.paidNpr;
+      const totalScholarshipNpr = feePosition.totals.scholarshipNpr;
+      const feesDueFromPlan = feePosition.totals.outstandingNpr;
 
       return {
         studentId: student._id.toString(),
@@ -922,6 +921,8 @@ export const getParentPortal = asyncHandler(async (req: Request, res: Response) 
         totalPaidNpr,
         totalScholarshipNpr,
         yearWise: yearWiseWithPlan,
+        unassignedFees: feePosition.unassigned,
+        feeTotals: feePosition.totals,
         attendanceRate: total > 0 ? Math.round((present / total) * 100) : 0,
         pendingHomework: submissions.length,
         relationship: link?.relationship ?? "GUARDIAN"
@@ -993,6 +994,15 @@ export const getParentPortal = asyncHandler(async (req: Request, res: Response) 
           next.securityDepositExpectedNpr = 0;
           next.securityDepositRefundedNpr = 0;
           next.yearWise = [];
+          next.unassignedFees = { count: 0, chargedNpr: 0, paidNpr: 0, remainingNpr: 0 };
+          next.feeTotals = {
+            payableNpr: 0,
+            discountNpr: 0,
+            scholarshipNpr: 0,
+            paidNpr: 0,
+            outstandingNpr: 0,
+            advanceNpr: 0
+          };
         }
         if (!canAttendance) {
           next.attendanceRate = 0;

@@ -486,6 +486,23 @@ export interface ParentPortalChildSummary {
     status: "PAID" | "PARTIAL" | "DUE" | "SCHOLARSHIP" | "NO_RECORD";
     scholarshipNote?: string;
   }>;
+  /** Charges / payments saved without a program year (older or imported receipts). */
+  unassignedFees?: {
+    count: number;
+    chargedNpr: number;
+    paidNpr: number;
+    remainingNpr: number;
+  };
+  /** Whole-program totals across every year (and unassigned rows). */
+  feeTotals?: {
+    payableNpr: number;
+    discountNpr: number;
+    scholarshipNpr: number;
+    paidNpr: number;
+    outstandingNpr: number;
+    /** Paid beyond every due (credit balance). */
+    advanceNpr: number;
+  };
 }
 
 export interface ParentPortalResponse {

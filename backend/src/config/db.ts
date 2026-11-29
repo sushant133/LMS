@@ -6,6 +6,7 @@ import { AcademicSyllabusSubUnit } from "../models/AcademicSyllabusSubUnit.js";
 import { FieldDutyAttendance } from "../models/FieldDutyAttendance.js";
 import { EmployeeAttendance } from "../models/EmployeeAttendance.js";
 import { SalaryPayment } from "../models/SalaryPayment.js";
+import { AcademicPromotion } from "../models/AcademicPromotion.js";
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -54,6 +55,9 @@ export const connectDatabase = async (): Promise<void> => {
   // Payroll: replace legacy sparse unique indexes that allowed only one teacher + one
   // staff row per month with partial indexes (one live row per employee per month)
   await syncIndexesWithRetry(SalaryPayment, "SalaryPayment");
+  // Promotion: replace legacy unique {session} index (one run per session) with
+  // per batch + year uniqueness so batches/years can be promoted one by one
+  await syncIndexesWithRetry(AcademicPromotion, "AcademicPromotion");
   // Never log full connection string (may contain credentials)
   console.log(`MongoDB connected: ${mongoose.connection.host}/${mongoose.connection.name}`);
 };

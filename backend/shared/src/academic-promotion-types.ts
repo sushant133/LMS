@@ -18,6 +18,10 @@ export interface AcademicPromotionStudentSnapshot {
   newYearId?: string;
   newYearName?: string;
   newLevel?: number;
+  /** Roll number before promotion (restored on rollback). */
+  previousRollNumber?: number;
+  /** Roll number in the new year (changed only if the old one was taken there). */
+  newRollNumber?: number;
   previousStatus: StudentAcademicStatus;
   newStatus: StudentAcademicStatus;
   batchId: string;
@@ -41,6 +45,8 @@ export interface AcademicPromotionGroupSummary {
 
 export interface AcademicPromotionPreview {
   academicSessionBs: string;
+  batchId?: string;
+  yearId?: string;
   canPromote: boolean;
   totalStudents: number;
   groups: AcademicPromotionGroupSummary[];
@@ -49,12 +55,19 @@ export interface AcademicPromotionPreview {
   existingPromotionId?: string;
   batchesDetected: number;
   feeStructuresToEnsure: number;
+  /** Subjects students will have in the next year (existing + auto-allotted). */
+  nextYearSubjectCount?: number;
+  /** Subjects that will be auto-allotted from Master Subjects on promotion. */
+  subjectsToAllot?: number;
 }
 
 export interface AcademicPromotionRecord {
   _id: string;
   schoolId: string;
   academicSessionBs: string;
+  /** Scope of the promotion (absent on legacy whole-institution promotions). */
+  batchId?: string;
+  yearId?: string;
   promotionDate: string;
   promotedBy: string;
   promotedByName: string;

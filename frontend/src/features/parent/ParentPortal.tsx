@@ -8,6 +8,7 @@ import { Badge } from "components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "components/ui/card";
 import { FieldDutyPortalPanel } from "features/attendance/FieldDutyPortalPanel";
 import { ParentAttendancePanel } from "features/parent/ParentAttendancePanel";
+import { ParentFeesPanel } from "features/parent/ParentFeesPanel";
 import { useIsCollege } from "hooks/useInstitutionType";
 import { useParentPortalAccess } from "hooks/useParentPortalAccess";
 import { api, unwrap } from "lib/api";
@@ -174,48 +175,18 @@ export const ParentPortal = () => {
                       <p className="font-semibold">{child.relationship}</p>
                     </div>
                   </div>
-                  {showFees && (child.yearWise?.length ?? 0) > 0 ? (
-                    <div className="rounded-xl border border-slate-100 bg-slate-50/80 p-2">
-                      <p className="mb-1 text-xs font-medium text-slate-600">
-                        Year-wise fees
-                      </p>
-                      <div className="grid gap-1 sm:grid-cols-3">
-                        {(child.yearWise ?? []).map((y) => (
-                          <div
-                            key={y.label}
-                            className="rounded-lg bg-white px-2 py-1.5 text-xs"
-                          >
-                            <p className="font-medium text-slate-800">
-                              {y.label}
-                            </p>
-                            <p className="text-slate-500">
-                              {String(y.status).replace(/_/g, " ")}
-                            </p>
-                            <p>
-                              Paid {formatCurrencyNpr(y.paidNpr)}
-                              {(y.advanceNpr ?? 0) > 0
-                                ? ` (incl. advance ${formatCurrencyNpr(y.advanceNpr ?? 0)})`
-                                : ""}
-                              {y.scholarshipNpr > 0
-                                ? ` · Sch ${formatCurrencyNpr(y.scholarshipNpr)}`
-                                : ""}
-                            </p>
-                            {y.remainingNpr > 0 ? (
-                              <p className="text-rose-600">
-                                Due {formatCurrencyNpr(y.remainingNpr)}
-                              </p>
-                            ) : null}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
                 </CardContent>
               </Card>
             ))}
           </div>
         )
       ) : null}
+
+      {showOverview && showFees
+        ? children.map((child) => (
+            <ParentFeesPanel key={`fees-${child.studentId}`} child={child} />
+          ))
+        : null}
 
       {showAttendance ? <ParentAttendancePanel embedded /> : null}
 

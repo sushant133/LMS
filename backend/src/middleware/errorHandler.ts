@@ -52,6 +52,20 @@ export const errorHandler = (error: unknown, _req: Request, res: Response, _next
     });
   }
 
+  // Duplicate key (e.g. unique email) — checked before the ObjectId pattern below,
+  // because E11000 messages print the key as ObjectId('…') and were misreported.
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: number }).code === 11000
+  ) {
+    return res.status(409).json({
+      success: false,
+      message: "A record with this value already exists"
+    });
+  }
+
   if (error instanceof MongooseError.CastError) {
     return res.status(400).json({
       success: false,
@@ -67,19 +81,6 @@ export const errorHandler = (error: unknown, _req: Request, res: Response, _next
     return res.status(400).json({
       success: false,
       message: "Invalid identifier"
-    });
-  }
-
-  // Duplicate key (e.g. unique email) — generic message
-  if (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { code?: number }).code === 11000
-  ) {
-    return res.status(409).json({
-      success: false,
-      message: "A record with this value already exists"
     });
   }
 
