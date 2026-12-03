@@ -22,6 +22,8 @@ interface StudentExportOptions {
   primaryMap: Map<string, string>;
   secondaryMap: Map<string, string>;
   includeFees?: boolean;
+  /** Teacher exports: leave out student / parent phone columns. */
+  hidePhones?: boolean;
 }
 
 export const downloadStudentsExcel = (
@@ -93,7 +95,16 @@ export const downloadStudentsExcel = (
     student.remarks ?? "",
   ]);
 
-  const worksheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  const phoneColumns = new Set(
+    options.hidePhones
+      ? headers
+          .map((h, i) => (/phone/i.test(String(h)) ? i : -1))
+          .filter((i) => i >= 0)
+      : [],
+  );
+  const keep = <T,>(row: T[]) => row.filter((_, i) => !phoneColumns.has(i));
+
+  const worksheet = XLSX.utils.aoa_to_sheet([keep(headers), ...rows.map(keep)]);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, worksheet, "Students");
 

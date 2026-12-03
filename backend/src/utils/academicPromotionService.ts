@@ -1,6 +1,7 @@
 import type { ClientSession, Types } from "mongoose";
 import type {
   AcademicPromotionGroupSummary,
+  AcademicPromotionPaperSnapshot,
   AcademicPromotionPreview,
   AcademicPromotionRecord,
   AcademicPromotionStudentSnapshot,
@@ -65,7 +66,32 @@ const resolveAcademicStatus = (status?: string | null): StudentAcademicStatus =>
   return "ACTIVE";
 };
 
-const isPromotableStatus = (status?: string | null): boolean => resolveAcademicStatus(status) === "ACTIVE";
+type PaperLike = { subjectName?: string | null; subjectCode?: string | null; programYear?: number | null };
+
+const toPaperSnapshots = (papers?: PaperLike[] | null): AcademicPromotionPaperSnapshot[] =>
+  (papers ?? [])
+    .filter((p) => p && String(p.subjectName ?? "").trim())
+    .map((p) => ({
+      subjectName: String(p.subjectName).trim(),
+      subjectCode: String(p.subjectCode ?? "").trim(),
+      programYear: Number(p.programYear) || 1
+    }));
+
+/** Union of two paper lists (same subject + year counted once). */
+const mergePapers = (
+  a: AcademicPromotionPaperSnapshot[],
+  b: AcademicPromotionPaperSnapshot[]
+): AcademicPromotionPaperSnapshot[] => {
+  const seen = new Set<string>();
+  const out: AcademicPromotionPaperSnapshot[] = [];
+  for (const paper of [...a, ...b]) {
+    const key = `${paper.subjectName.toLowerCase()}|${(paper.subjectCode ?? "").toLowerCase()}|${paper.programYear}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(paper);
+  }
+  return out;
+};
 
 const serializePromotion = (doc: {
   _id: { toString(): string };
@@ -136,6 +162,9 @@ const buildGroupsFromStudents = (params: {
     yearId?: ObjectIdLike | null;
     rollNumber?: number | null;
     user?: { fullName?: string } | null;
+    runningBacklogs?: PaperLike[] | null;
+    backPapers?: PaperLike[] | null;
+    backCount?: number | null;
   }>;
   yearsById: Map<string, { _id: { toString(): string }; name: string; level: number; batchId: ObjectIdLike }>;
   yearsByBatchLevel: Map<string, Map<number, { _id: { toString(): string }; name: string; level: number }>>;
@@ -151,10 +180,12 @@ const buildGroupsFromStudents = (params: {
   let skippedNoYear = 0;
   let skippedNoBatch = 0;
   let skippedInactiveBatch = 0;
+  let keptBackInFinalYear = 0;
 
   for (const student of params.students) {
     const status = resolveAcademicStatus(student.academicStatus);
-    if (!isPromotableStatus(status)) {
+    // Running years promote Active and Back students alike; other statuses never move.
+    if (status !== "ACTIVE" && status !== "PENDING_NOT_PASSED") {
       continue;
     }
 
@@ -216,8 +247,29 @@ const buildGroupsFromStudents = (params: {
       continue;
     }
 
-    const outcome = isFinalYear ? "PASSED_OUT" : "PROMOTED";
-    const newStatus: StudentAcademicStatus = isFinalYear ? "PASSED_OUT" : "ACTIVE";
+    const runningBacklogs = toPaperSnapshots(student.runningBacklogs);
+    const backPapers = toPaperSnapshots(student.backPapers);
+
+    // Final year: a student already Back stays Back (nothing to promote).
+    if (isFinalYear && status === "PENDING_NOT_PASSED") {
+      keptBackInFinalYear += 1;
+      continue;
+    }
+
+    /**
+     * Running years (1st → 2nd, 2nd → 3rd): everyone moves up — backlogs are only
+     * recorded, the student keeps studying and sits the backlog exam later.
+     * Final year: students with backlog papers become Back; the rest pass out.
+     */
+    const outcome: AcademicPromotionStudentSnapshot["outcome"] = !isFinalYear
+      ? "PROMOTED"
+      : runningBacklogs.length > 0
+        ? "BACK"
+        : "PASSED_OUT";
+    const newStatus: StudentAcademicStatus =
+      outcome === "PROMOTED" ? "ACTIVE" : outcome === "BACK" ? "PENDING_NOT_PASSED" : "PASSED_OUT";
+    const newYearLabel =
+      outcome === "PROMOTED" ? nextYear!.name : outcome === "BACK" ? "Back (backlog papers)" : "Passed Out";
     const groupKey = `${batchId}:${currentYear.level}:${outcome}`;
 
     const snapshot: AcademicPromotionStudentSnapshot = {
@@ -228,14 +280,17 @@ const buildGroupsFromStudents = (params: {
       previousYearName: currentYear.name,
       previousLevel: currentYear.level,
       newYearId: nextYear?._id.toString(),
-      newYearName: isFinalYear ? "Passed Out" : nextYear!.name,
+      newYearName: newYearLabel,
       newLevel: isFinalYear ? undefined : nextYear!.level,
       previousRollNumber: typeof student.rollNumber === "number" ? student.rollNumber : undefined,
       previousStatus: status,
       newStatus,
       batchId,
       batchName: batch.name,
-      outcome
+      outcome,
+      previousRunningBacklogs: runningBacklogs,
+      previousBackPapers: backPapers,
+      previousBackCount: Math.max(0, Math.floor(Number(student.backCount) || 0))
     };
 
     const existing = groupMap.get(groupKey);
@@ -250,7 +305,8 @@ const buildGroupsFromStudents = (params: {
         previousYearName: currentYear.name,
         previousLevel: currentYear.level,
         newYearId: nextYear?._id.toString(),
-        newYearName: isFinalYear ? "Passed Out / Alumni" : nextYear!.name,
+        newYearName:
+          outcome === "PASSED_OUT" ? "Passed Out / Alumni" : outcome === "BACK" ? "Back Students" : nextYear!.name,
         newLevel: isFinalYear ? undefined : nextYear!.level,
         outcome,
         studentCount: 1,
@@ -268,12 +324,19 @@ const buildGroupsFromStudents = (params: {
   if (skippedInactiveBatch > 0) {
     validationWarnings.push(`${skippedInactiveBatch} student(s) skipped (inactive batch).`);
   }
+  if (keptBackInFinalYear > 0) {
+    validationWarnings.push(
+      `${keptBackInFinalYear} final-year student(s) already Back stay in Back Students.`
+    );
+  }
 
+  const outcomeOrder = { PROMOTED: 0, PASSED_OUT: 1, BACK: 2 } as const;
   const groups = Array.from(groupMap.values()).sort((a, b) => {
     if (a.batchName !== b.batchName) {
       return a.batchName.localeCompare(b.batchName);
     }
-    return a.previousLevel - b.previousLevel;
+    if (a.previousLevel !== b.previousLevel) return a.previousLevel - b.previousLevel;
+    return outcomeOrder[a.outcome] - outcomeOrder[b.outcome];
   });
 
   return { groups, validationErrors, validationWarnings };
@@ -469,7 +532,13 @@ const loadScopedGroups = async (params: {
     }
   }
 
-  const students = await Student.find({ schoolId, batchId, yearId, $or: ACTIVE_STATUS_FILTER })
+  // Back students are loaded too: in running years they are promoted with everyone else
+  const students = await Student.find({
+    schoolId,
+    batchId,
+    yearId,
+    $or: [...ACTIVE_STATUS_FILTER, { academicStatus: "PENDING_NOT_PASSED" }]
+  })
     .populate("user", "fullName")
     .lean();
 
@@ -500,6 +569,9 @@ const loadScopedGroups = async (params: {
       batchId?: ObjectIdLike | null;
       yearId?: ObjectIdLike | null;
       user?: { fullName?: string } | null;
+      runningBacklogs?: PaperLike[] | null;
+      backPapers?: PaperLike[] | null;
+      backCount?: number | null;
     }>,
     yearsById,
     yearsByBatchLevel: new Map([[batchId, levelMap]]),
@@ -755,6 +827,26 @@ export const executePromotion = async (
             }
           };
         }
+        if (student.outcome === "BACK") {
+          // Final year with backlogs: the running backlogs become their back papers
+          const papers = student.previousRunningBacklogs ?? [];
+          return {
+            updateOne: {
+              filter: { _id: student.studentId, schoolId: options.schoolId },
+              update: {
+                $set: {
+                  academicStatus: "PENDING_NOT_PASSED" as StudentAcademicStatus,
+                  backPapers: papers,
+                  backCount: Math.max(1, papers.length),
+                  runningBacklogs: []
+                }
+              }
+            }
+          };
+        }
+        // Running year: a Back student keeps studying — their back papers carry on
+        // as running-batch backlogs, recorded only for the backlog exam.
+        const wasBack = student.previousStatus === "PENDING_NOT_PASSED";
         return {
           updateOne: {
             filter: { _id: student.studentId, schoolId: options.schoolId },
@@ -764,7 +856,17 @@ export const executePromotion = async (
                   ? (student.newYearId as unknown as Types.ObjectId)
                   : undefined,
                 ...(typeof student.newRollNumber === "number" ? { rollNumber: student.newRollNumber } : {}),
-                academicStatus: "ACTIVE" as StudentAcademicStatus
+                academicStatus: "ACTIVE" as StudentAcademicStatus,
+                ...(wasBack
+                  ? {
+                      runningBacklogs: mergePapers(
+                        student.previousRunningBacklogs ?? [],
+                        student.previousBackPapers ?? []
+                      ),
+                      backPapers: [],
+                      backCount: 0
+                    }
+                  : {})
               }
             }
           }
@@ -887,7 +989,17 @@ export const rollbackLatestPromotion = async (
                   ? (student.previousYearId as unknown as Types.ObjectId)
                   : undefined,
                 ...(typeof restoredRoll === "number" ? { rollNumber: restoredRoll } : {}),
-                academicStatus: previousStatus
+                academicStatus: previousStatus,
+                // Restore backlog state recorded at promotion (absent on older promotions)
+                ...(Array.isArray(student.previousRunningBacklogs)
+                  ? { runningBacklogs: student.previousRunningBacklogs }
+                  : {}),
+                ...(Array.isArray(student.previousBackPapers)
+                  ? {
+                      backPapers: student.previousBackPapers,
+                      backCount: student.previousBackCount ?? 0
+                    }
+                  : {})
               },
               // Student is active again, so the graduation stamp must go with it.
               // Any character certificate already issued is deliberately kept —

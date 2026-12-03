@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import {
+  Children,
+  useEffect,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { flushSync } from "react-dom";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -121,6 +129,13 @@ export const StudentListManager = () => {
   const isTeacher =
     (userIsTeacher(user) || role === "TEACHER") && !adminWorkspace;
   const canManage = grantedStudentAdmin;
+  /** Teacher accounts (My Students) never see student / parent phone numbers. */
+  const hidePhones = isTeacher && !canManage;
+  /** Drops the Mobile column (3rd <col>) from a colgroup fragment for teachers. */
+  const dropMobileCol = (cols: ReactElement<{ children?: ReactNode }>) =>
+    hidePhones
+      ? Children.toArray(cols.props.children).filter((_, i) => i !== 2)
+      : cols;
   const canEditDelete = useCanEditOrDeleteRecords();
   const teacherScopeQuery = useTeacherScope(isTeacher);
 
@@ -406,6 +421,10 @@ export const StudentListManager = () => {
       const fatherPhone = (student.fatherPhone ?? "").toLowerCase();
       const motherPhone = (student.motherPhone ?? "").toLowerCase();
 
+      if (hidePhones) {
+        return name.includes(query) || email.includes(query);
+      }
+
       return (
         name.includes(query) ||
         email.includes(query) ||
@@ -643,7 +662,7 @@ export const StudentListManager = () => {
 
   const colGroup = (
     <colgroup>
-      {canManage && isCollege ? (
+      {dropMobileCol(canManage && isCollege ? (
         <>
           <col className="w-[4%]" />
           <col className="w-[12%]" />
@@ -699,7 +718,7 @@ export const StudentListManager = () => {
           <col className="w-[10%]" />
           <col className="w-[14%]" />
         </>
-      )}
+      ))}
     </colgroup>
   );
 
@@ -740,6 +759,7 @@ export const StudentListManager = () => {
             <Printer className="mr-2 h-4 w-4" />
             {printing ? "Preparing…" : "Print list"}
           </Button>
+          {hidePhones ? null : (
           <Button
             variant="outline"
             className="w-full sm:w-auto"
@@ -750,6 +770,7 @@ export const StudentListManager = () => {
             <Barcode className="mr-2 h-4 w-4" />
             {downloadingBarcodes ? "Preparing…" : "Download barcodes"}
           </Button>
+          )}
           <Button
             variant="outline"
             className="w-full sm:w-auto"
@@ -764,6 +785,7 @@ export const StudentListManager = () => {
                     primaryMap,
                     secondaryMap,
                     includeFees: canManage,
+                    hidePhones,
                   });
                   toast.success(`Student data exported to Excel — ${allRows.length} students`);
                 })
@@ -794,7 +816,11 @@ export const StudentListManager = () => {
         <div className="grid grid-cols-1 gap-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
           <FormField label="Search">
             <Input
-              placeholder="Name, mobile number, or login ID"
+              placeholder={
+                hidePhones
+                  ? "Name or login ID"
+                  : "Name, mobile number, or login ID"
+              }
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
             />
@@ -939,7 +965,7 @@ export const StudentListManager = () => {
                     <tr>
                       <Th className={cn(thClass, "text-center")}>S.N.</Th>
                       <Th className={thClass}>Name</Th>
-                      <Th className={thClass}>Mobile</Th>
+                      {hidePhones ? null : <Th className={thClass}>Mobile</Th>}
                       <Th className={thClass}>Gender</Th>
                       <Th className={thClass}>Roll No.</Th>
                       <Th className={thClass}>Admission No.</Th>
@@ -1026,12 +1052,14 @@ export const StudentListManager = () => {
                               ) : null}
                             </div>
                           </Td>
-                          <Td
-                            className={cellTruncateClass}
-                            title={displayPhone}
-                          >
-                            {displayPhone}
-                          </Td>
+                          {hidePhones ? null : (
+                            <Td
+                              className={cellTruncateClass}
+                              title={displayPhone}
+                            >
+                              {displayPhone}
+                            </Td>
+                          )}
                           <Td
                             className={cellTruncateClass}
                             title={displayGender}
@@ -1381,7 +1409,7 @@ export const StudentListManager = () => {
         >
           <colgroup>
             {/* Landscape A4: compact columns nowrap; name / father / address wrap. */}
-            {isCollege ? (
+            {dropMobileCol(isCollege ? (
               canManage ? (
                 <>
                   <col style={{ width: "4%" }} />
@@ -1437,13 +1465,13 @@ export const StudentListManager = () => {
                 <col style={{ width: "13%" }} />
                 <col style={{ width: "13.5%" }} />
               </>
-            )}
+            ))}
           </colgroup>
           <thead>
             <tr>
               <th style={{ ...printTh, textAlign: "center" }}>S.N.</th>
               <th style={printTh}>Name</th>
-              <th style={printTh}>Mobile</th>
+              {hidePhones ? null : <th style={printTh}>Mobile</th>}
               <th style={{ ...printTh, textAlign: "center" }}>Gender</th>
               <th style={{ ...printTh, textAlign: "center" }}>Roll</th>
               <th style={printTh}>Reg. No.</th>
@@ -1469,7 +1497,9 @@ export const StudentListManager = () => {
               const dobBs = student.dateOfBirthBs?.trim() || "";
               const dobAd = dobBs ? bsDateToAdString(dobBs) : "";
               const fatherName = student.fatherName?.trim() || "—";
-              const fatherPhone = student.fatherPhone?.trim() || "";
+              const fatherPhone = hidePhones
+                ? ""
+                : student.fatherPhone?.trim() || "";
               const studentAddress = formatStudentPrintAddress(student.address);
               const primaryLabel = !isCollege
                 ? (primaryMap.get(student.classId ?? "") ?? "—")
@@ -1502,14 +1532,16 @@ export const StudentListManager = () => {
                       </div>
                     ) : null}
                   </td>
-                  <td
-                    style={{
-                      ...printTdNowrap,
-                      fontVariantNumeric: "tabular-nums",
-                    }}
-                  >
-                    {displayPhone}
-                  </td>
+                  {hidePhones ? null : (
+                    <td
+                      style={{
+                        ...printTdNowrap,
+                        fontVariantNumeric: "tabular-nums",
+                      }}
+                    >
+                      {displayPhone}
+                    </td>
+                  )}
                   <td
                     style={{
                       ...printTdNowrap,

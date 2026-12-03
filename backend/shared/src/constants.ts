@@ -577,7 +577,12 @@ export const NON_PROMOTABLE_STUDENT_STATUSES = [
 
 export const ACADEMIC_PROMOTION_STATUSES = ["COMPLETED", "ROLLED_BACK"] as const;
 
-export const ACADEMIC_PROMOTION_OUTCOMES = ["PROMOTED", "PASSED_OUT"] as const;
+/**
+ * PROMOTED: moved to the next program year (running years promote everyone, backlogs included).
+ * PASSED_OUT: final year with no backlog papers.
+ * BACK: final year with backlog papers — academic status becomes Back instead of Passed Out.
+ */
+export const ACADEMIC_PROMOTION_OUTCOMES = ["PROMOTED", "PASSED_OUT", "BACK"] as const;
 
 export const EXAM_STATUSES = ["DRAFT", "SCHEDULED", "ONGOING", "COMPLETED", "PUBLISHED"] as const;
 

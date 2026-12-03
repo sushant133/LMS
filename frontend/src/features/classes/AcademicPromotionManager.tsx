@@ -150,13 +150,19 @@ export const AcademicPromotionManager = () => {
   const history = historyQuery.data ?? [];
   const selectedBatch = batches.find((batch) => batch._id === batchId);
   const selectedYear = years.find((year) => year._id === yearId);
-  const isFinalYear = group?.outcome === "PASSED_OUT";
+  const isFinalYear = (preview?.groups ?? []).some((g) => g.outcome !== "PROMOTED");
+  const passedOutCount = (preview?.groups ?? [])
+    .filter((g) => g.outcome === "PASSED_OUT")
+    .reduce((sum, g) => sum + g.studentCount, 0);
+  const backCount = (preview?.groups ?? [])
+    .filter((g) => g.outcome === "BACK")
+    .reduce((sum, g) => sum + g.studentCount, 0);
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Academic Promotion"
-        description="Promote one batch and year at a time. Final-year students move to Passed Out / Alumni."
+        description="Promote one batch and year at a time. 1st and 2nd year promote every student (running backlogs stay recorded). In the final year, students with no backlog pass out and students with backlog papers move to Back Students."
       />
 
       <Card>
@@ -229,37 +235,47 @@ export const AcademicPromotionManager = () => {
             </p>
           ) : preview ? (
             <div className="space-y-3">
-              {group ? (
-                <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4">
+              {preview.groups.map((g) => (
+                <div
+                  key={g.outcome}
+                  className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4"
+                >
                   <Users className="h-5 w-5 text-brand-600" />
                   <span className="text-2xl font-semibold text-slate-900">
-                    {preview.totalStudents}
+                    {g.studentCount}
                   </span>
                   <span className="text-sm text-slate-600">student(s)</span>
                   <span className="font-medium text-slate-900">
-                    {group.previousYearName}
+                    {g.previousYearName}
                   </span>
                   <ArrowRight className="h-4 w-4 text-slate-400" />
                   <Badge
                     className={
-                      isFinalYear
-                        ? "bg-amber-100 text-amber-800"
-                        : "bg-emerald-100 text-emerald-800"
+                      g.outcome === "BACK"
+                        ? "bg-orange-100 text-orange-900"
+                        : g.outcome === "PASSED_OUT"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-emerald-100 text-emerald-800"
                     }
                   >
-                    {group.newYearName}
+                    {g.newYearName}
                   </Badge>
-                  {!isFinalYear && preview.nextYearSubjectCount !== undefined ? (
+                  {g.outcome === "BACK" ? (
+                    <span className="text-sm text-slate-600">
+                      · have running backlog papers; their backlogs become back papers
+                    </span>
+                  ) : null}
+                  {g.outcome === "PROMOTED" && preview.nextYearSubjectCount !== undefined ? (
                     <span className="text-sm text-slate-600">
                       · {preview.nextYearSubjectCount} subject(s) in{" "}
-                      {group.newYearName}
+                      {g.newYearName}
                       {preview.subjectsToAllot
                         ? ` (${preview.subjectsToAllot} will be allotted automatically)`
                         : ""}
                     </span>
                   ) : null}
                 </div>
-              ) : null}
+              ))}
 
               {preview.validationErrors.length > 0 ? (
                 <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -293,8 +309,10 @@ export const AcademicPromotionManager = () => {
               {executeMutation.isPending
                 ? "Promoting…"
                 : isFinalYear
-                  ? "Mark as Passed Out"
-                  : "Promote"}
+                  ? backCount > 0
+                    ? "Pass Out / Move to Back"
+                    : "Mark as Passed Out"
+                  : "Promote All"}
             </Button>
           ) : (
             <p className="text-sm text-slate-500">
@@ -311,16 +329,35 @@ export const AcademicPromotionManager = () => {
               <CardTitle>Confirm Promotion</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <p className="text-sm text-slate-600">
-                <strong>{preview.totalStudents}</strong> student(s) of{" "}
-                <strong>{selectedBatch?.name ?? group.batchName}</strong> will move
-                from <strong>{selectedYear?.name ?? group.previousYearName}</strong>{" "}
-                to <strong>{group.newYearName}</strong> for session{" "}
-                <strong>{preview.academicSessionBs}</strong>.
-                {!isFinalYear
-                  ? " Their profile, accounts, attendance, exams and subjects will switch to the new year."
-                  : " They will be listed under Passed Out Students."}
-              </p>
+              {isFinalYear ? (
+                <p className="text-sm text-slate-600">
+                  Final year of{" "}
+                  <strong>{selectedBatch?.name ?? group.batchName}</strong> (
+                  {selectedYear?.name ?? group.previousYearName}), session{" "}
+                  <strong>{preview.academicSessionBs}</strong>:{" "}
+                  <strong>{passedOutCount}</strong> student(s) with no backlog will
+                  be listed under Passed Out Students
+                  {backCount > 0 ? (
+                    <>
+                      , and <strong>{backCount}</strong> student(s) with backlog
+                      papers will move to Back Students (their backlogs become back
+                      papers)
+                    </>
+                  ) : null}
+                  .
+                </p>
+              ) : (
+                <p className="text-sm text-slate-600">
+                  All <strong>{preview.totalStudents}</strong> student(s) of{" "}
+                  <strong>{selectedBatch?.name ?? group.batchName}</strong> will move
+                  from <strong>{selectedYear?.name ?? group.previousYearName}</strong>{" "}
+                  to <strong>{group.newYearName}</strong> for session{" "}
+                  <strong>{preview.academicSessionBs}</strong>, including students
+                  with running backlogs. Their profile, accounts, attendance, exams
+                  and subjects will switch to the new year; backlogs stay recorded
+                  for the backlog exam.
+                </p>
+              )}
               <div className="flex justify-end gap-2">
                 <Button
                   type="button"

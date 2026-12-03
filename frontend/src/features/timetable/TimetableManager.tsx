@@ -214,9 +214,57 @@ export const TimetableManager = () => {
     enabled: isAdmin || viewMode === "teacher",
   });
 
+  /**
+   * Teachers' batch/year lists come from their subject assignments, which promotion
+   * does not move. Add every batch/year that has timetable slots, so a promoted
+   * year's routine (e.g. 2nd Year after 1st → 2nd) is always selectable.
+   */
+  const teacherAllSlotsQuery = useQuery({
+    queryKey: ["timetable", "teacher-all-groups"],
+    queryFn: () => unwrap<TimetableSlotRow[]>(api.get("/timetable")),
+    enabled: isTeacher && isCollege,
+    staleTime: 60_000,
+  });
+  const slotGroupOptions = useMemo(() => {
+    const batches = new Map<string, ScopeOption>();
+    const years = new Map<string, ScopeOption & { level?: number }>();
+    for (const slot of teacherAllSlotsQuery.data ?? []) {
+      const bid = idOf(slot.batchId);
+      const yid = idOf(slot.yearId);
+      if (bid && !batches.has(bid)) {
+        batches.set(bid, { _id: bid, name: nameOf(slot.batchId, "Batch") });
+      }
+      if (yid && !years.has(yid)) {
+        const level =
+          typeof slot.yearId === "object" && slot.yearId ? slot.yearId.level : undefined;
+        years.set(yid, { _id: yid, name: nameOf(slot.yearId, "Year"), level, batchId: bid });
+      }
+    }
+    return { batches: [...batches.values()], years: [...years.values()] };
+  }, [teacherAllSlotsQuery.data]);
+
+  const mergeOptions = <T extends ScopeOption & { level?: number }>(
+    base: T[],
+    extra: T[],
+  ): T[] => {
+    const byId = new Map<string, T>();
+    for (const item of base) byId.set(item._id, item);
+    for (const item of extra) {
+      const existing = byId.get(item._id);
+      if (!existing) byId.set(item._id, item);
+      else if (existing.level == null && item.level != null) {
+        byId.set(item._id, { ...existing, level: item.level });
+      }
+    }
+    return [...byId.values()];
+  };
+
   const primaryOptions: ScopeOption[] = isCollege
     ? isTeacher
-      ? (teacherScopeQuery.data?.batches ?? batchesQuery.data ?? [])
+      ? mergeOptions(
+          teacherScopeQuery.data?.batches ?? batchesQuery.data ?? [],
+          slotGroupOptions.batches,
+        )
       : (batchesQuery.data ?? [])
     : isTeacher
       ? (teacherScopeQuery.data?.classes ?? [])
@@ -224,7 +272,12 @@ export const TimetableManager = () => {
 
   const secondaryOptions = isCollege
     ? isTeacher
-      ? (teacherScopeQuery.data?.years ?? yearsQuery.data ?? [])
+      ? mergeOptions(
+          (teacherScopeQuery.data?.years ?? yearsQuery.data ?? []) as Array<
+            ScopeOption & { level?: number }
+          >,
+          slotGroupOptions.years,
+        )
       : (yearsQuery.data ?? [])
     : isTeacher
       ? (teacherScopeQuery.data?.sections ?? [])
@@ -326,13 +379,39 @@ export const TimetableManager = () => {
 
     if (isCollege) {
       if (filteredYears.length > 0 && viewMode === "group") {
-        return filteredYears.map((year) => ({
+        const known = new Set(filteredYears.map((year) => year._id));
+        const fromScope = filteredYears.map((year) => ({
           key: year._id,
           title: year.name || `Year ${year.level ?? ""}`,
           yearId: year._id,
           batchId: form.batchId ?? "",
           slots: scoped.filter((s) => idOf(s.yearId) === year._id),
         }));
+        // Teachers' year list comes from their subject assignments, which are not
+        // moved on promotion — still show any other year of this batch that has slots
+        // (e.g. 2nd Year routine after a 1st → 2nd promotion).
+        const extra = new Map<
+          string,
+          { key: string; title: string; yearId: string; batchId: string; slots: TimetableSlotRow[] }
+        >();
+        for (const slot of scoped) {
+          const yid = idOf(slot.yearId);
+          if (!yid || known.has(yid)) continue;
+          if (form.batchId && idOf(slot.batchId) !== form.batchId) continue;
+          const title = nameOf(slot.yearId, "Year");
+          if (title.toLowerCase() === "ended") continue;
+          const existing = extra.get(yid);
+          if (existing) existing.slots.push(slot);
+          else
+            extra.set(yid, {
+              key: yid,
+              title,
+              yearId: yid,
+              batchId: form.batchId ?? "",
+              slots: [slot],
+            });
+        }
+        return [...fromScope, ...extra.values()];
       }
       const byYear = new Map<
         string,

@@ -27,6 +27,17 @@ export interface AcademicPromotionStudentSnapshot {
   batchId: string;
   batchName: string;
   outcome: AcademicPromotionOutcome;
+  /** Running-batch backlog papers before promotion (restored on rollback). */
+  previousRunningBacklogs?: AcademicPromotionPaperSnapshot[];
+  /** Back papers before promotion (restored on rollback). */
+  previousBackPapers?: AcademicPromotionPaperSnapshot[];
+  previousBackCount?: number;
+}
+
+export interface AcademicPromotionPaperSnapshot {
+  subjectName: string;
+  subjectCode?: string;
+  programYear: number;
 }
 
 export interface AcademicPromotionGroupSummary {

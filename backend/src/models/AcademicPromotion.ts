@@ -5,6 +5,15 @@ import {
   STUDENT_ACADEMIC_STATUSES
 } from "@phit-erp/shared";
 
+const paperSnapshotSchema = new Schema(
+  {
+    subjectName: { type: String, required: true },
+    subjectCode: { type: String, default: "" },
+    programYear: { type: Number, required: true }
+  },
+  { _id: false }
+);
+
 const studentSnapshotSchema = new Schema(
   {
     studentId: { type: Schema.Types.ObjectId, ref: "Student", required: true },
@@ -22,7 +31,11 @@ const studentSnapshotSchema = new Schema(
     newStatus: { type: String, enum: STUDENT_ACADEMIC_STATUSES, required: true },
     batchId: { type: Schema.Types.ObjectId, ref: "Batch", required: true },
     batchName: { type: String, required: true },
-    outcome: { type: String, enum: ACADEMIC_PROMOTION_OUTCOMES, required: true }
+    outcome: { type: String, enum: ACADEMIC_PROMOTION_OUTCOMES, required: true },
+    // Backlog state before promotion, so rollback can restore it exactly
+    previousRunningBacklogs: { type: [paperSnapshotSchema], default: undefined },
+    previousBackPapers: { type: [paperSnapshotSchema], default: undefined },
+    previousBackCount: { type: Number }
   },
   { _id: false }
 );

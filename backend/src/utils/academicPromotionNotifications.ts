@@ -62,6 +62,9 @@ export const buildPromotionSuccessMessage = (
     if (group.outcome === "PASSED_OUT") {
       return `Batch ${group.batchName} has been moved to Passed Out (${group.studentCount} students).`;
     }
+    if (group.outcome === "BACK") {
+      return `Batch ${group.batchName}: ${group.studentCount} final-year student(s) with backlog papers moved to Back Students.`;
+    }
     return `Batch ${group.batchName} has been promoted from ${group.previousYearName} to ${group.newYearName} (${group.studentCount} students).`;
   });
 

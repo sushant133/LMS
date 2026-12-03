@@ -180,7 +180,13 @@ export const DashboardSchedulePanels = () => {
         byKey.set(key, {
           title,
           slots: [slot],
-          level: yearMeta?.level ?? 99,
+          // Teachers' year list may miss a promoted year — fall back to the slot's own level
+          level:
+            yearMeta?.level ??
+            (typeof slot.yearId === "object" && slot.yearId
+              ? slot.yearId.level
+              : undefined) ??
+            99,
         });
       }
     }
