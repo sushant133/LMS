@@ -38,6 +38,7 @@ import { FeeCollection } from "../models/FeeCollection.js";
 import { FeeStructure } from "../models/FeeStructure.js";
 import { StudentScholarshipAward } from "../models/StudentScholarshipAward.js";
 import { SalaryPayment } from "../models/SalaryPayment.js";
+import { ensurePaidSalariesPosted } from "../utils/salaryJournalSync.js";
 import { School } from "../models/School.js";
 import { Batch } from "../models/Batch.js";
 import { SchoolClass } from "../models/SchoolClass.js";
@@ -401,6 +402,13 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
   // Trial Balance, Income & Expenditure and Bank / Cash. (Register totals and the old cash
   // book disagreed whenever a record had no voucher, a payment went through the bank, or
   // cash moved between cash and bank.)
+  // Paid teacher / staff salaries must count in Total Expenses — post any that never
+  // got their voucher before reading the ledger.
+  try {
+    await ensurePaidSalariesPosted(schoolId, req.user!.userId);
+  } catch (error) {
+    console.error("Salary journal sync failed:", error);
+  }
   const [ledgerBalances, bankOpeningNpr, postedExpenseIds] = await Promise.all([
     aggregateJournalBalances(schoolId, { excludeClosingEntries: true }),
     getBankOpeningTotal(schoolId),
@@ -3720,6 +3728,10 @@ export const saveSalarySheet = asyncHandler(async (req: Request, res: Response) 
       ? "PENDING_APPROVAL"
       : "DRAFT"
     : payload.status;
+  // Paid without a date would never reach the ledger (Total Expenses) — use today
+  if (saveStatus === "PAID" && !payload.paidDateBs) {
+    payload.paidDateBs = getTodayBs();
+  }
 
   // Derive working days from the academic calendar (month length minus
   // Saturdays / holidays) so saved amounts match what the sheet displayed.
@@ -4213,6 +4225,10 @@ export const createSalary = asyncHandler(async (req: Request, res: Response) => 
   await assertCanEditOrDeleteFeePayment(req);
 
   const payload = salaryPaymentSchema.parse(req.body);
+  // Paid without a date would never reach the ledger (Total Expenses) — use today
+  if (payload.status === "PAID" && !payload.paidDateBs) {
+    payload.paidDateBs = getTodayBs();
+  }
   const schoolId = tenantObjectId(req);
   const amounts = resolvePayrollAmounts(payload);
   const netSalaryNpr = amounts.netSalaryNpr;
@@ -4318,6 +4334,10 @@ export const updateSalary = asyncHandler(async (req: Request, res: Response) => 
 
   if (existing.status === "PAID" && payload.status && payload.status !== "PAID") {
     throw new ApiError(400, "Paid salary slips cannot change status. Void via reverse workflow if needed.");
+  }
+  // Marking Paid without a date would never reach the ledger (Total Expenses) — use today
+  if (payload.status === "PAID" && !payload.paidDateBs && !existing.paidDateBs) {
+    payload.paidDateBs = getTodayBs();
   }
 
   const merged = { ...existing.toObject(), ...payload };
