@@ -727,7 +727,15 @@ export interface AccountingDashboardActivityItem {
 }
 
 export interface AccountingDashboardResponse {
-  stats: Array<{ label: string; value: number; change?: string }>;
+  stats: Array<{
+    label: string;
+    value: number;
+    change?: string;
+    /** Parts of the figure, shown as lines inside the card (e.g. Total Expenses). */
+    breakdown?: Array<{ label: string; value: number }>;
+  }>;
+  /** Total Expenses split: salary given, direct, indirect, other. */
+  expenseBreakdown?: Array<{ label: string; value: number }>;
   feeChart: Array<{ label: string; amount: number }>;
   expenseChart: Array<{ label: string; amount: number }>;
   collectionTrend: Array<{ label: string; amount: number }>;

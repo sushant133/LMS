@@ -1528,6 +1528,21 @@ export const AccountingManager = () => {
                     {"change" in stat && stat.change ? (
                       <p className="mt-1 text-xs font-normal text-slate-500">{stat.change}</p>
                     ) : null}
+                    {"breakdown" in stat && stat.breakdown?.length ? (
+                      <dl className="mt-2 space-y-1 border-t border-slate-100 pt-2 text-xs font-normal">
+                        {stat.breakdown.map((part) => (
+                          <div
+                            key={part.label}
+                            className="flex items-baseline justify-between gap-2"
+                          >
+                            <dt className="truncate text-slate-500">{part.label}</dt>
+                            <dd className="shrink-0 tabular-nums font-medium text-slate-700">
+                              {formatCurrencyNpr(part.value)}
+                            </dd>
+                          </div>
+                        ))}
+                      </dl>
+                    ) : null}
                   </CardContent>
                 </Card>
               ))}

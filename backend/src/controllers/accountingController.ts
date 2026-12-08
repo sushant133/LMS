@@ -436,6 +436,71 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
     .filter((row) => Math.abs(row.amount) >= 0.01);
   const ledgerIncomeNpr = round2(incomeAccounts.reduce((s, r) => s + r.amount, 0));
   const ledgerExpenseNpr = round2(expenseAccounts.reduce((s, r) => s + r.amount, 0));
+
+  // Split Total Expenses so the parts always add up to the card. Records posted by a
+  // module go by that module (salary sheet / Direct Expenses / Indirect Expenses);
+  // manual vouchers go by the account they hit (salary account, direct-expense account,
+  // other operating expense accounts = indirect). Refunds, scholarships and
+  // depreciation are shown as "Other".
+  const expenseCodes = ledgerBalances
+    .filter((b) => b.accountType === "EXPENSE")
+    .map((b) => b.accountCode);
+  const expenseBySource = expenseCodes.length
+    ? await JournalEntry.aggregate<{
+        _id: { ref: string | null; code: string };
+        amount: number;
+      }>([
+        {
+          $match: {
+            schoolId,
+            isDeleted: false,
+            isPosted: true,
+            isClosingEntry: { $ne: true },
+            "lines.accountCode": { $in: expenseCodes }
+          }
+        },
+        { $unwind: "$lines" },
+        { $match: { "lines.accountCode": { $in: expenseCodes } } },
+        {
+          $group: {
+            _id: { ref: "$referenceType", code: "$lines.accountCode" },
+            amount: { $sum: { $subtract: ["$lines.debitNpr", "$lines.creditNpr"] } }
+          }
+        }
+      ])
+    : [];
+  const otherExpenseCodes = new Set<string>([
+    SYSTEM_ACCOUNT_CODES.REFUND_EXPENSE,
+    SYSTEM_ACCOUNT_CODES.SCHOLARSHIP_EXPENSE,
+    SYSTEM_ACCOUNT_CODES.DEPRECIATION_EXPENSE
+  ]);
+  const expenseBucket = (ref: string, code: string) => {
+    if (ref === "SalaryPayment") return "salary";
+    if (ref === "AccountingPurchase") return "direct";
+    if (ref === "AccountingExpense") return "indirect";
+    if (code === SYSTEM_ACCOUNT_CODES.SALARY_EXPENSE) return "salary";
+    if (code === SYSTEM_ACCOUNT_CODES.PURCHASE_EXPENSE) return "direct";
+    if (otherExpenseCodes.has(code)) return "other";
+    return "indirect";
+  };
+  const bucketTotals = { salary: 0, direct: 0, indirect: 0, other: 0 };
+  for (const row of expenseBySource) {
+    bucketTotals[expenseBucket(String(row._id.ref ?? ""), String(row._id.code))] += row.amount;
+  }
+  const salaryExpenseNpr = round2(bucketTotals.salary);
+  const directExpenseNpr = round2(bucketTotals.direct);
+  const indirectExpenseNpr = round2(bucketTotals.indirect);
+  const otherExpenseNpr = round2(
+    ledgerExpenseNpr - salaryExpenseNpr - directExpenseNpr - indirectExpenseNpr
+  );
+  const expenseBreakdown = [
+    { label: "Salary given", value: salaryExpenseNpr },
+    { label: "Direct expenses", value: directExpenseNpr },
+    { label: "Indirect expenses", value: indirectExpenseNpr },
+    ...(Math.abs(otherExpenseNpr) >= 0.01
+      ? [{ label: "Other (refunds, depreciation…)", value: otherExpenseNpr }]
+      : [])
+  ];
   const cashBalanceNpr = round2(ledgerNet(SYSTEM_ACCOUNT_CODES.CASH));
   const bankBalanceNpr = round2(ledgerNet(SYSTEM_ACCOUNT_CODES.BANK) + bankOpeningNpr);
   // Security deposits are a liability (2102), kept apart from income. Held = ledger
@@ -559,7 +624,7 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
         change: `FY ${currentFiscalYearBs} · Received NPR ${fyMoneyInNpr.toLocaleString("en-IN")} + Paid out NPR ${fyMoneyOutNpr.toLocaleString("en-IN")}`
       },
       { label: "Total Income", value: ledgerIncomeNpr },
-      { label: "Total Expenses", value: ledgerExpenseNpr },
+      { label: "Total Expenses", value: ledgerExpenseNpr, breakdown: expenseBreakdown },
       { label: "Cash Balance", value: cashBalanceNpr },
       { label: "Bank Balance", value: bankBalanceNpr },
       {
@@ -605,6 +670,7 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
     monthlyDepositNpr,
     totalIncomeNpr: ledgerIncomeNpr,
     totalExpensesNpr: ledgerExpenseNpr,
+    expenseBreakdown,
     /** Register-based totals, kept for reference (they include records without a voucher). */
     registerIncomeNpr: totalIncomeNpr,
     registerExpensesNpr: totalExpensesNpr,
