@@ -389,7 +389,7 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
   const todayDepositNpr = todayReceipts.reduce((sum, item) => sum + depositPaid(item), 0);
   const monthlyDepositNpr = monthReceipts.reduce((sum, item) => sum + depositPaid(item), 0);
   const depositMemo = (amount: number) =>
-    amount > 0 ? `+ NPR ${amount.toLocaleString("en-IN")} security deposit (held, not income)` : undefined;
+    amount > 0 ? `+ NPR ${amount.toLocaleString("en-NP", { maximumFractionDigits: 2 })} security deposit (held, not income)` : undefined;
 
   const feeByMonth = paymentCollections.reduce<Record<string, number>>((acc, item) => {
     if (typeof item.paidDateBs !== "string" || item.paidDateBs.length < 7) return acc;
@@ -521,7 +521,7 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
     dashboardExpensesNpr - salaryGivenNpr - salaryTaxNpr - directExpenseNpr - indirectExpenseNpr
   );
   const expenseBreakdown = [
-    { label: "Salary given (salary sheet)", value: salaryGivenNpr },
+    { label: "Salary given", value: salaryGivenNpr },
     ...(salaryTaxNpr > 0 ? [{ label: "Salary tax withheld", value: salaryTaxNpr }] : []),
     { label: "Direct expenses", value: directExpenseNpr },
     { label: "Indirect expenses", value: indirectExpenseNpr },
@@ -588,9 +588,14 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
         isReversal: { $ne: true },
         isReversed: { $ne: true },
         fiscalYearBs: currentFiscalYearBs,
-        // must touch cash/bank, and at least one other account (not a contra transfer)
-        "lines.accountCode": { $in: moneyAccounts },
-        lines: { $elemMatch: { accountCode: { $nin: moneyAccounts } } }
+        // must touch cash/bank, and at least one other account (not a contra transfer),
+        // and must not be an opening-balance entry (bringing in last year's balance is
+        // not money handled this year)
+        $and: [
+          { "lines.accountCode": { $in: moneyAccounts } },
+          { lines: { $elemMatch: { accountCode: { $nin: moneyAccounts } } } },
+          { "lines.accountCode": { $ne: SYSTEM_ACCOUNT_CODES.OPENING_BALANCE } }
+        ]
       }
     },
     { $unwind: "$lines" },
@@ -649,7 +654,7 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
       {
         label: "Total Turnover",
         value: turnoverNpr,
-        change: `FY ${currentFiscalYearBs} · Received NPR ${fyMoneyInNpr.toLocaleString("en-IN")} + Paid out NPR ${fyMoneyOutNpr.toLocaleString("en-IN")}`
+        change: `FY ${currentFiscalYearBs} · Received NPR ${fyMoneyInNpr.toLocaleString("en-NP", { maximumFractionDigits: 2 })} + Paid out NPR ${fyMoneyOutNpr.toLocaleString("en-NP", { maximumFractionDigits: 2 })}`
       },
       { label: "Total Income", value: ledgerIncomeNpr },
       { label: "Total Expenses", value: dashboardExpensesNpr, breakdown: expenseBreakdown },
@@ -661,10 +666,10 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
         change:
           [
             securityDepositRefundedNpr > 0
-              ? `Collected NPR ${securityDepositCollectedNpr.toLocaleString("en-IN")} · Returned NPR ${securityDepositRefundedNpr.toLocaleString("en-IN")}`
+              ? `Collected NPR ${securityDepositCollectedNpr.toLocaleString("en-NP", { maximumFractionDigits: 2 })} · Returned NPR ${securityDepositRefundedNpr.toLocaleString("en-NP", { maximumFractionDigits: 2 })}`
               : "Refundable — not income",
             securityDepositPendingRefundNpr > 0
-              ? `NPR ${securityDepositPendingRefundNpr.toLocaleString("en-IN")} refund awaiting approval`
+              ? `NPR ${securityDepositPendingRefundNpr.toLocaleString("en-NP", { maximumFractionDigits: 2 })} refund awaiting approval`
               : ""
           ]
             .filter(Boolean)

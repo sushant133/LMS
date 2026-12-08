@@ -1514,7 +1514,9 @@ export const AccountingManager = () => {
                   </CardHeader>
                   <CardContent
                     className={cn(
-                      "min-w-0 overflow-hidden break-words text-lg font-semibold tabular-nums leading-snug sm:text-xl xl:text-2xl",
+                      // Amount never wraps mid-number; size steps up only where the
+                      // 4-column card is wide enough for "NPR 99,999,999.99".
+                      "min-w-0 overflow-hidden text-lg font-semibold tabular-nums leading-snug 2xl:text-2xl",
                       stat.label.includes("Expense") && "text-rose-700",
                       stat.label.includes("Income") && "text-emerald-700",
                       (stat.label.includes("Cash") || stat.label.includes("Bank")) && "text-brand-700",
@@ -1524,7 +1526,7 @@ export const AccountingManager = () => {
                     )}
                     title={formatCurrencyNpr(stat.value)}
                   >
-                    {formatCurrencyNpr(stat.value)}
+                    <span className="block truncate">{formatCurrencyNpr(stat.value)}</span>
                     {"change" in stat && stat.change ? (
                       <p className="mt-1 text-xs font-normal text-slate-500">{stat.change}</p>
                     ) : null}
