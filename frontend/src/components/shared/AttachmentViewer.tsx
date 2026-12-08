@@ -12,6 +12,8 @@ import {
   openAuthenticatedAttachment,
   resolveAttachmentUrl,
 } from "lib/attachments";
+import { prefersInAppFileViewer } from "lib/inAppFileViewer";
+import { PdfCanvasViewer } from "./PdfCanvasViewer";
 
 interface AttachmentViewerProps {
   attachments: AssignmentAttachment[];
@@ -97,6 +99,15 @@ const PreviewMedia = ({
           alt={file.name}
           className="mx-auto max-h-80 w-full rounded-xl object-contain"
         />
+      </div>
+    );
+  }
+
+  if (kind === "PDF" && prefersInAppFileViewer()) {
+    // Android app / phone browsers show a blank box for PDF iframes
+    return (
+      <div className="max-h-96 overflow-auto bg-slate-100 p-2">
+        <PdfCanvasViewer src={blobUrl} maxPages={2} />
       </div>
     );
   }

@@ -14,6 +14,7 @@ import { isNativeApp } from "lib/platform";
 import { LoginPage } from "pages/LoginPage";
 import { AppUpdatePrompt } from "components/AppUpdatePrompt";
 import { NativeAppBridge } from "components/NativeAppBridge";
+import { InAppFileViewer } from "components/shared/InAppFileViewer";
 import { NepaliCharPad } from "components/shared/NepaliCharPad";
 import SplashScreen from "components/SplashScreen";
 
@@ -154,6 +155,8 @@ export default function App() {
     {/* Android back button + notification-tap routing (no-op on web) */}
     <NativeAppBridge />
     <AppUpdatePrompt />
+    {/* Full-screen PDF / image viewer for the Android app and phones */}
+    <InAppFileViewer />
     {/* Insert palette for Nepali fields (ऋ, ं, ः are unreachable on the layouts) */}
     <NepaliCharPad />
     <ScrollToTop />

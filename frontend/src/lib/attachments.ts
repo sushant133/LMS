@@ -1,6 +1,13 @@
 import type { AssignmentAttachment, AssignmentAttachmentKind } from "@phit-erp/shared";
 // Import from config only — avoid circular import with ./api (axios + attachments consumers)
 import { getApiBaseUrl } from "./config";
+import { isNativeApp } from "./platform";
+import {
+  detectInAppFileKind,
+  openWithDeviceApp,
+  prefersInAppFileViewer,
+  showInAppFile,
+} from "./inAppFileViewer";
 
 export type AttachmentDisplayKind = AssignmentAttachmentKind | "IMAGE" | "PDF" | "VIDEO" | "FILE" | "LINK";
 
@@ -122,19 +129,11 @@ const fetchUploadWithAuth = async (resolved: string): Promise<Response> =>
     },
   });
 
-export const fetchAuthenticatedBlobUrl = async (url: string): Promise<string> => {
+/** Fetch a protected upload (session cookies) and return it as a typed Blob. */
+export const fetchAuthenticatedBlob = async (url: string): Promise<Blob> => {
   const resolved = resolveAttachmentUrl(url);
   if (!resolved) {
     throw new Error("Invalid file URL");
-  }
-
-  // External non-upload links (CDN etc.): open as-is
-  const looksLikeUpload =
-    isUploadFileUrl(resolved) ||
-    resolved.includes("/uploads/") ||
-    resolved.includes("/api/uploads/");
-  if (!looksLikeUpload && /^https?:\/\//i.test(resolved)) {
-    return resolved;
   }
 
   let response = await fetchUploadWithAuth(resolved);
@@ -175,8 +174,25 @@ export const fetchAuthenticatedBlobUrl = async (url: string): Promise<string> =>
       : resolved.toLowerCase().includes(".pdf") || url.toLowerCase().includes(".pdf")
         ? "application/pdf"
         : blob.type;
-  const typed = type && type !== blob.type ? new Blob([blob], { type }) : blob;
-  return URL.createObjectURL(typed);
+  return type && type !== blob.type ? new Blob([blob], { type }) : blob;
+};
+
+export const fetchAuthenticatedBlobUrl = async (url: string): Promise<string> => {
+  const resolved = resolveAttachmentUrl(url);
+  if (!resolved) {
+    throw new Error("Invalid file URL");
+  }
+
+  // External non-upload links (CDN etc.): open as-is
+  const looksLikeUpload =
+    isUploadFileUrl(resolved) ||
+    resolved.includes("/uploads/") ||
+    resolved.includes("/api/uploads/");
+  if (!looksLikeUpload && /^https?:\/\//i.test(resolved)) {
+    return resolved;
+  }
+
+  return URL.createObjectURL(await fetchAuthenticatedBlob(url));
 };
 
 const isProtectedUploadPath = (url: string): boolean => {
@@ -235,8 +251,22 @@ export const openAuthenticatedAttachment = async (
     return;
   }
 
-  const blobUrl = await fetchAuthenticatedBlobUrl(url);
   const safeName = sanitizeDownloadFilename(filename, url);
+
+  // Android app / phone browser: new tabs and PDF tabs don't work in the
+  // WebView, so show the file in the in-page viewer instead.
+  if (prefersInAppFileViewer()) {
+    const blob = await fetchAuthenticatedBlob(url);
+    showInAppFile({
+      blob,
+      blobUrl: URL.createObjectURL(blob),
+      name: safeName,
+      kind: detectInAppFileKind(blob, safeName),
+    });
+    return;
+  }
+
+  const blobUrl = await fetchAuthenticatedBlobUrl(url);
 
   // Prefer a real browsing context without noopener so blob: stays readable
   let opened: Window | null = null;
@@ -275,6 +305,20 @@ export const downloadAuthenticatedAttachment = async (
     document.body.appendChild(a);
     a.click();
     a.remove();
+    return;
+  }
+
+  // Android app: the WebView ignores <a download href="blob:">. Hand the file to
+  // a phone app (new app builds) or fall back to the in-page viewer.
+  if (isNativeApp()) {
+    const blob = await fetchAuthenticatedBlob(url);
+    if (await openWithDeviceApp(blob, safeName)) return;
+    showInAppFile({
+      blob,
+      blobUrl: URL.createObjectURL(blob),
+      name: safeName,
+      kind: detectInAppFileKind(blob, safeName),
+    });
     return;
   }
 

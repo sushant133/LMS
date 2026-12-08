@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { PdfCanvasViewer } from "components/shared/PdfCanvasViewer";
+import { prefersInAppFileViewer } from "lib/inAppFileViewer";
 import {
   STUDENT_DOCUMENT_CATEGORIES,
   type StudentDocument,
@@ -685,6 +687,11 @@ const DocumentPreviewModal = ({
               src={blobUrl}
               alt={doc.name}
               className="mx-auto max-h-[min(75dvh,800px)] w-auto max-w-full rounded-lg object-contain"
+            />
+          ) : blobUrl && isPdf && prefersInAppFileViewer() ? (
+            <PdfCanvasViewer
+              src={blobUrl}
+              className="max-h-[min(75dvh,800px)] w-full overflow-auto rounded-lg bg-slate-100 p-2"
             />
           ) : blobUrl && isPdf ? (
             <iframe

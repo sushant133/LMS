@@ -1,14 +1,22 @@
 package np.com.phit.lms2;
 
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Base64;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
+import androidx.core.content.FileProvider;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
 
 public class MainActivity extends BridgeActivity {
     private boolean nativeBridgeRegistered = false;
@@ -62,6 +70,64 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public String getPackageName() {
             return MainActivity.this.getPackageName();
+        }
+
+        /**
+         * Open a file (class notes, PDFs, Word/PowerPoint) with a phone app.
+         * The WebView cannot open blob: downloads itself, so the web layer passes
+         * the bytes here; we save them in the app cache and fire ACTION_VIEW.
+         * Returns "ok", "no-app" or "error".
+         */
+        @JavascriptInterface
+        public String openFile(String base64, String fileName, String mimeType) {
+            try {
+                String safeName = (fileName == null ? "" : fileName).replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+                if (safeName.isEmpty()) safeName = "document";
+                File dir = new File(getCacheDir(), "opened-files");
+                if (!dir.exists() && !dir.mkdirs()) return "error";
+                File out = new File(dir, safeName);
+                try (FileOutputStream stream = new FileOutputStream(out)) {
+                    stream.write(Base64.decode(base64, Base64.DEFAULT));
+                }
+
+                String type = mimeType;
+                if (type == null || type.isEmpty() || "application/octet-stream".equals(type)) {
+                    int dot = safeName.lastIndexOf('.');
+                    String ext = dot >= 0 ? safeName.substring(dot + 1).toLowerCase() : "";
+                    String guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                    type = guessed != null ? guessed : "*/*";
+                }
+
+                Uri uri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    MainActivity.this.getPackageName() + ".fileprovider",
+                    out
+                );
+                Intent view = new Intent(Intent.ACTION_VIEW);
+                view.setDataAndType(uri, type);
+                view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+                final boolean[] opened = { true };
+                final Object lock = new Object();
+                final boolean[] done = { false };
+                runOnUiThread(() -> {
+                    try {
+                        startActivity(view);
+                    } catch (ActivityNotFoundException error) {
+                        opened[0] = false;
+                    }
+                    synchronized (lock) {
+                        done[0] = true;
+                        lock.notifyAll();
+                    }
+                });
+                synchronized (lock) {
+                    if (!done[0]) lock.wait(3000);
+                }
+                return opened[0] ? "ok" : "no-app";
+            } catch (Exception error) {
+                return "error";
+            }
         }
     }
 
