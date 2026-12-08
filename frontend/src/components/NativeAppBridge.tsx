@@ -8,6 +8,7 @@ import { getRoleRedirectPath } from "lib/auth";
 import { runBackHandlers } from "lib/nativeBackButton";
 import { setNotificationNavigator } from "lib/notificationRouting";
 import { isNativeApp } from "lib/platform";
+import { checkForNewDeploy } from "lib/serviceWorkerUpdate";
 import { attachPushNavigationListener } from "lib/pushNotifications";
 
 /** Second back press inside this window leaves the app. */
@@ -158,12 +159,9 @@ export const NativeAppBridge = () => {
         return;
       }
       backgroundedAt = 0;
-      void navigator.serviceWorker
-        .getRegistration()
-        .then((registration) => registration?.update())
-        .catch(() => {
-          // Offline on resume — the next resume or cold start checks again
-        });
+      // Compares the live index.html with this build and installs the new
+      // worker if they differ (see serviceWorkerUpdate — survives Cloudflare caching)
+      void checkForNewDeploy();
     })
       .then((registered) => {
         if (cancelled) {

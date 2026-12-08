@@ -32,8 +32,10 @@ export default defineConfig(({ mode }) => {
         devOptions: {
           enabled: false,
         },
-        // Do not inject a register script during `vite` — only on production builds.
-        injectRegister: mode === "development" ? null : "auto",
+        // Registered by src/lib/serviceWorkerUpdate.ts as /sw.js?v=<build>. The
+        // plugin's /registerSW.js + plain /sw.js get edge-cached by Cloudflare, which
+        // kept installed Android apps on an old build after deploys.
+        injectRegister: null,
         includeAssets: ["favicon.ico", "logo.png"],
         manifest: {
           name: "LMS - PHIT",

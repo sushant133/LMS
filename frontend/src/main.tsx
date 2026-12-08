@@ -22,8 +22,10 @@ import { AuthProvider } from "features/auth/AuthProvider";
 import { queryClient } from "lib/queryClient";
 import { isNativeApp } from "lib/platform";
 import { installStaleChunkRecovery } from "lib/staleChunkRecovery";
+import { startServiceWorker } from "lib/serviceWorkerUpdate";
 
 installStaleChunkRecovery();
+startServiceWorker();
 
 if (typeof window !== "undefined" && "scrollRestoration" in window.history) {
   window.history.scrollRestoration = "manual";
