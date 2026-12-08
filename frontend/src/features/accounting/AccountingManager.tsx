@@ -1467,7 +1467,7 @@ export const AccountingManager = () => {
           <LoadingState />
         ) : (
           <div className="space-y-6">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               {(
                 dashboardQuery.data?.stats ?? [
                   {
@@ -1477,6 +1477,10 @@ export const AccountingManager = () => {
                   {
                     label: "Monthly Collection",
                     value: dashboardQuery.data?.monthlyCollectionNpr ?? 0,
+                  },
+                  {
+                    label: "Total Turnover",
+                    value: dashboardQuery.data?.turnoverNpr ?? 0,
                   },
                   {
                     label: "Total Income",
@@ -1489,6 +1493,10 @@ export const AccountingManager = () => {
                   {
                     label: "Cash Balance",
                     value: dashboardQuery.data?.cashBalanceNpr ?? 0,
+                  },
+                  {
+                    label: "Security Deposit Held",
+                    value: dashboardQuery.data?.securityDepositHeldNpr ?? 0,
                   },
                 ]
               )
@@ -1511,6 +1519,8 @@ export const AccountingManager = () => {
                       stat.label.includes("Income") && "text-emerald-700",
                       (stat.label.includes("Cash") || stat.label.includes("Bank")) && "text-brand-700",
                       stat.label.includes("Collection") && "text-brand-800",
+                      stat.label.includes("Deposit") && "text-violet-700",
+                      stat.label.includes("Turnover") && "text-teal-700",
                     )}
                     title={formatCurrencyNpr(stat.value)}
                   >

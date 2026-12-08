@@ -438,6 +438,86 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
   const ledgerExpenseNpr = round2(expenseAccounts.reduce((s, r) => s + r.amount, 0));
   const cashBalanceNpr = round2(ledgerNet(SYSTEM_ACCOUNT_CODES.CASH));
   const bankBalanceNpr = round2(ledgerNet(SYSTEM_ACCOUNT_CODES.BANK) + bankOpeningNpr);
+  // Security deposits are a liability (2102), kept apart from income. Held = ledger
+  // balance, so an approved deposit refund (Dr 2102 · Cr Cash/Bank) lowers it at once.
+  const depositRow = ledgerBalances.find(
+    (b) => b.accountCode === SYSTEM_ACCOUNT_CODES.SECURITY_DEPOSIT_LIABILITY
+  );
+  const securityDepositHeldNpr = round2(
+    (depositRow?.creditNpr ?? 0) - (depositRow?.debitNpr ?? 0)
+  );
+  // Breakdown for the card: leave out cancelled receipts and their reversals, so
+  // "refunded" means deposits actually returned to students.
+  const [depositMoves, pendingDepositRefunds] = await Promise.all([
+    JournalEntry.aggregate<{ debit: number; credit: number }>([
+      {
+        $match: {
+          schoolId,
+          isDeleted: false,
+          isClosingEntry: { $ne: true },
+          isReversal: { $ne: true },
+          isReversed: { $ne: true }
+        }
+      },
+      { $unwind: "$lines" },
+      { $match: { "lines.accountCode": SYSTEM_ACCOUNT_CODES.SECURITY_DEPOSIT_LIABILITY } },
+      {
+        $group: {
+          _id: null,
+          debit: { $sum: "$lines.debitNpr" },
+          credit: { $sum: "$lines.creditNpr" }
+        }
+      }
+    ]),
+    FeeRefund.find({
+      schoolId,
+      isDeleted: false,
+      refundType: "DEPOSIT_REFUND",
+      status: "PENDING_APPROVAL"
+    })
+      .select("amountNpr")
+      .lean()
+  ]);
+  // Total turnover of the current fiscal year (Shrawan–Ashadh) = all money handled:
+  // every rupee received into cash/bank plus every rupee paid out of cash/bank (fees,
+  // deposits, income, salaries, expenses, refunds…). Cash ↔ bank transfers (vouchers
+  // touching only cash/bank) and cancelled / reversed vouchers are left out — no money
+  // actually came in or went out there.
+  const currentFiscalYearBs = getFiscalYearFromBsDate(today);
+  const moneyAccounts = [SYSTEM_ACCOUNT_CODES.CASH, SYSTEM_ACCOUNT_CODES.BANK];
+  const moneyFlow = await JournalEntry.aggregate<{ inflow: number; outflow: number }>([
+    {
+      $match: {
+        schoolId,
+        isDeleted: false,
+        isPosted: true,
+        isClosingEntry: { $ne: true },
+        isReversal: { $ne: true },
+        isReversed: { $ne: true },
+        fiscalYearBs: currentFiscalYearBs,
+        // must touch cash/bank, and at least one other account (not a contra transfer)
+        "lines.accountCode": { $in: moneyAccounts },
+        lines: { $elemMatch: { accountCode: { $nin: moneyAccounts } } }
+      }
+    },
+    { $unwind: "$lines" },
+    { $match: { "lines.accountCode": { $in: moneyAccounts } } },
+    {
+      $group: {
+        _id: null,
+        inflow: { $sum: "$lines.debitNpr" },
+        outflow: { $sum: "$lines.creditNpr" }
+      }
+    }
+  ]);
+  const fyMoneyInNpr = round2(moneyFlow[0]?.inflow ?? 0);
+  const fyMoneyOutNpr = round2(moneyFlow[0]?.outflow ?? 0);
+  const turnoverNpr = round2(fyMoneyInNpr + fyMoneyOutNpr);
+  const securityDepositCollectedNpr = round2(depositMoves[0]?.credit ?? 0);
+  const securityDepositRefundedNpr = round2(depositMoves[0]?.debit ?? 0);
+  const securityDepositPendingRefundNpr = round2(
+    pendingDepositRefunds.reduce((s, r) => s + (Number(r.amountNpr) || 0), 0)
+  );
   const postedExpenseSet = new Set(postedExpenseIds.map((id) => String(id)));
 
   const studentParty = (row: { studentId?: unknown }) => {
@@ -473,10 +553,30 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
     stats: [
       { label: "Today's Collection", value: todayCollectionNpr, change: depositMemo(todayDepositNpr) },
       { label: "Monthly Collection", value: monthlyCollectionNpr, change: depositMemo(monthlyDepositNpr) },
+      {
+        label: "Total Turnover",
+        value: turnoverNpr,
+        change: `FY ${currentFiscalYearBs} · Received NPR ${fyMoneyInNpr.toLocaleString("en-IN")} + Paid out NPR ${fyMoneyOutNpr.toLocaleString("en-IN")}`
+      },
       { label: "Total Income", value: ledgerIncomeNpr },
       { label: "Total Expenses", value: ledgerExpenseNpr },
       { label: "Cash Balance", value: cashBalanceNpr },
-      { label: "Bank Balance", value: bankBalanceNpr }
+      { label: "Bank Balance", value: bankBalanceNpr },
+      {
+        label: "Security Deposit Held",
+        value: securityDepositHeldNpr,
+        change:
+          [
+            securityDepositRefundedNpr > 0
+              ? `Collected NPR ${securityDepositCollectedNpr.toLocaleString("en-IN")} · Returned NPR ${securityDepositRefundedNpr.toLocaleString("en-IN")}`
+              : "Refundable — not income",
+            securityDepositPendingRefundNpr > 0
+              ? `NPR ${securityDepositPendingRefundNpr.toLocaleString("en-IN")} refund awaiting approval`
+              : ""
+          ]
+            .filter(Boolean)
+            .join(" · ")
+      }
     ],
     feeChart: Object.entries(feeByMonth)
       .sort(([a], [b]) => a.localeCompare(b))
@@ -509,6 +609,14 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
     registerIncomeNpr: totalIncomeNpr,
     registerExpensesNpr: totalExpensesNpr,
     cashBalanceNpr,
+    securityDepositHeldNpr,
+    securityDepositCollectedNpr,
+    securityDepositRefundedNpr,
+    securityDepositPendingRefundNpr,
+    turnoverNpr,
+    turnoverFiscalYearBs: currentFiscalYearBs,
+    turnoverMoneyInNpr: fyMoneyInNpr,
+    turnoverMoneyOutNpr: fyMoneyOutNpr,
     recentFees: recentPayments.map((c) => {
       const feePaid = Number(c.amountPaidNpr) || 0;
       const depositPaid =

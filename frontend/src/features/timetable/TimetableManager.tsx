@@ -133,6 +133,8 @@ export const TimetableManager = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [activeYearId, setActiveYearId] = useState("");
+  /** Filters & view → Year: show only this year's weekly table ("" = all years). */
+  const [viewYearId, setViewYearId] = useState("");
   const [viewMode, setViewMode] = useState<ViewMode>(
     isTeacher ? "mine" : isStudent ? "group" : "group",
   );
@@ -484,6 +486,14 @@ export const TimetableManager = () => {
     slots,
     viewMode,
   ]);
+
+  const visibleTables = useMemo(
+    () =>
+      isCollege && viewYearId
+        ? tables.filter((table) => table.yearId === viewYearId)
+        : tables,
+    [isCollege, tables, viewYearId],
+  );
 
   const allRooms = useMemo(() => uniqueRooms(slots), [slots]);
 
@@ -939,12 +949,31 @@ export const TimetableManager = () => {
                       subjectId: "",
                     }));
                     setActiveYearId("");
+                    setViewYearId("");
                   }}
                 >
                   <option value="">Select batch</option>
                   {primaryOptions.map((item) => (
                     <option key={item._id} value={item._id}>
                       {item.name}
+                    </option>
+                  ))}
+                </Select>
+              </FormField>
+            ) : null}
+            {isCollege ? (
+              <FormField label="Year">
+                <Select
+                  value={viewYearId}
+                  onChange={(e) => setViewYearId(e.target.value)}
+                  disabled={!form.batchId}
+                >
+                  <option value="">
+                    {form.batchId ? "All years" : "Select batch first"}
+                  </option>
+                  {filteredYears.map((year) => (
+                    <option key={year._id} value={year._id}>
+                      {year.name || `Year ${year.level ?? ""}`}
                     </option>
                   ))}
                 </Select>
@@ -1323,7 +1352,13 @@ export const TimetableManager = () => {
         />
       ) : (
         <div className="space-y-6">
-          {tables.map((table) => {
+          {visibleTables.length === 0 && viewYearId ? (
+            <EmptyState
+              title="No timetable for this year"
+              description="No periods are scheduled for the selected year in this view."
+            />
+          ) : null}
+          {visibleTables.map((table) => {
             const matrix = buildWeeklyMatrix(table.slots, { saturdayIsHoliday });
             const printId = `timetable-print-${table.key}`;
             const viewTitle =
@@ -1499,7 +1534,9 @@ export const TimetableManager = () => {
                           )
                         : undefined,
                       academicYearBs: form.academicYearBs,
-                      viewTitle,
+                      // Group view: batch / year (or class / section) are already in the
+                      // details line — repeating them as a title printed them twice.
+                      viewTitle: viewMode === "group" ? "" : viewTitle,
                     }}
                   />
                 </CardContent>

@@ -750,6 +750,17 @@ export interface AccountingDashboardResponse {
   totalIncomeNpr: number;
   totalExpensesNpr: number;
   cashBalanceNpr: number;
+  /** Security deposits held (liability 2102): collected minus refunded. */
+  securityDepositHeldNpr?: number;
+  securityDepositCollectedNpr?: number;
+  securityDepositRefundedNpr?: number;
+  /** Deposit refunds recorded but not yet approved (not yet deducted). */
+  securityDepositPendingRefundNpr?: number;
+  /** Current fiscal year: all money handled = received + paid out via cash/bank. */
+  turnoverNpr?: number;
+  turnoverFiscalYearBs?: string;
+  turnoverMoneyInNpr?: number;
+  turnoverMoneyOutNpr?: number;
   /** Recent activity panels (dashboard redesign) */
   recentFees: AccountingDashboardActivityItem[];
   recentSalaries: AccountingDashboardActivityItem[];

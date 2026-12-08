@@ -69,40 +69,43 @@ export const TimetablePrintView = ({
       <header
         className="tt-print-header text-center text-black"
         style={{
-          borderBottom: "1px solid #000",
-          paddingBottom: "1.5mm",
+          borderBottom: "2px solid #000",
+          paddingBottom: "2mm",
+          marginBottom: "0.5mm",
           flexShrink: 0,
         }}
       >
+        {/* Letterhead: logo left, college name centred on the page, spacer right */}
         <div
           style={{
-            display: "flex",
+            display: "grid",
+            gridTemplateColumns: "16mm 1fr 16mm",
             alignItems: "center",
-            justifyContent: "center",
-            gap: "2.5mm",
+            columnGap: "3mm",
           }}
         >
-          {meta.logoUrl ? (
-            <img
-              src={meta.logoUrl}
-              alt=""
-              style={{
-                height: "8mm",
-                width: "8mm",
-                objectFit: "contain",
-                flexShrink: 0,
-              }}
-            />
-          ) : null}
+          <div style={{ display: "flex", justifyContent: "flex-start" }}>
+            {meta.logoUrl ? (
+              <img
+                src={meta.logoUrl}
+                alt=""
+                style={{
+                  height: "15mm",
+                  width: "15mm",
+                  objectFit: "contain",
+                }}
+              />
+            ) : null}
+          </div>
           <div style={{ minWidth: 0, textAlign: "center" }}>
             <h1
               style={{
                 margin: 0,
-                fontSize: "11px",
-                fontWeight: 700,
-                letterSpacing: "0.04em",
+                fontSize: "20px",
+                fontWeight: 800,
+                letterSpacing: "0.05em",
                 textTransform: "uppercase",
-                lineHeight: 1.12,
+                lineHeight: 1.15,
                 color: "#000",
               }}
             >
@@ -111,10 +114,10 @@ export const TimetablePrintView = ({
             {meta.collegeNameNp ? (
               <p
                 style={{
-                  margin: "1px 0 0",
-                  fontSize: "8.5px",
-                  fontWeight: 600,
-                  lineHeight: 1.12,
+                  margin: "1.2mm 0 0",
+                  fontSize: "15px",
+                  fontWeight: 700,
+                  lineHeight: 1.2,
                   color: "#000",
                 }}
               >
@@ -124,10 +127,10 @@ export const TimetablePrintView = ({
             {meta.collegeAddress ? (
               <p
                 style={{
-                  margin: "1px 0 0",
-                  fontSize: "7.5px",
+                  margin: "1mm 0 0",
+                  fontSize: "11px",
                   fontWeight: 500,
-                  lineHeight: 1.15,
+                  lineHeight: 1.2,
                   color: "#1e293b",
                 }}
               >
@@ -135,44 +138,64 @@ export const TimetablePrintView = ({
               </p>
             ) : null}
           </div>
+          <div />
         </div>
         <p
           style={{
-            margin: "1.5mm 0 0",
-            fontSize: "10px",
-            fontWeight: 700,
-            lineHeight: 1.12,
+            margin: "2mm auto 0",
+            display: "inline-block",
+            padding: "0.6mm 4mm",
+            border: "1.5px solid #000",
+            borderRadius: "1mm",
+            fontSize: "13px",
+            fontWeight: 800,
+            letterSpacing: "0.06em",
+            textTransform: "uppercase",
+            lineHeight: 1.2,
             color: "#000",
           }}
         >
           {meta.documentTitle || "Weekly Class Timetable"}
         </p>
-        <p
-          style={{
-            margin: "0.4mm 0 0",
-            fontSize: "8.5px",
-            fontWeight: 600,
-            lineHeight: 1.12,
-            color: "#0f172a",
-          }}
-        >
-          {meta.viewTitle}
-        </p>
+        {meta.viewTitle ? (
+          <p
+            style={{
+              margin: "1mm 0 0",
+              fontSize: "11px",
+              fontWeight: 600,
+              lineHeight: 1.2,
+              color: "#0f172a",
+            }}
+          >
+            {meta.viewTitle}
+          </p>
+        ) : null}
         <div
           style={{
             marginTop: "1mm",
             display: "flex",
             flexWrap: "wrap",
             justifyContent: "center",
-            gap: "0.6mm 2.5mm",
-            fontSize: "7px",
+            gap: "0.8mm 4mm",
+            fontSize: "10px",
             fontWeight: 600,
-            lineHeight: 1.15,
+            lineHeight: 1.2,
             color: "#000",
           }}
         >
-          {meta.batchName ? <span>Batch: {meta.batchName}</span> : null}
-          {meta.yearName ? <span>Year: {meta.yearName}</span> : null}
+          {/* Names like "Batch 2082" / "2nd Year" already say what they are */}
+          {meta.batchName ? (
+            <span>
+              {/^batch\b/i.test(meta.batchName.trim()) ? "" : "Batch: "}
+              {meta.batchName}
+            </span>
+          ) : null}
+          {meta.yearName ? (
+            <span>
+              {/\byear\b/i.test(meta.yearName.trim()) ? "" : "Year: "}
+              {meta.yearName}
+            </span>
+          ) : null}
           {meta.className ? <span>Class: {meta.className}</span> : null}
           {meta.sectionName ? <span>Section: {meta.sectionName}</span> : null}
           {meta.staffName ? <span>Staff: {meta.staffName}</span> : null}
