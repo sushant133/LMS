@@ -487,28 +487,38 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
   for (const row of expenseBySource) {
     bucketTotals[expenseBucket(String(row._id.ref ?? ""), String(row._id.code))] += row.amount;
   }
-  // Salary given comes from the salary sheet itself: net salary of every PAID row
-  // (teachers + staff). The tax withheld on those rows is part of the salary cost, so
-  // it is shown on its own line from the same rows.
-  const paidSheetRows = await SalaryPayment.find({
+  // Salary given comes from the salary sheet itself: net salary of every APPROVED or
+  // PAID row (teachers + staff). Colleges often finish the sheet at "Approved" and never
+  // switch it to "Paid" — those salaries were counted nowhere before (no ledger voucher
+  // is posted until Paid). Pending / draft / rejected sheets are not counted.
+  // The tax withheld on those rows is part of the salary cost, shown on its own line.
+  const givenSheetRows = await SalaryPayment.find({
     schoolId,
     isDeleted: false,
-    status: "PAID"
+    status: { $in: ["APPROVED", "PAID"] }
   })
-    .select("netSalaryNpr taxNpr")
+    .select("status netSalaryNpr taxNpr")
     .lean();
   const salaryGivenNpr = round2(
-    paidSheetRows.reduce((s, r) => s + (Number(r.netSalaryNpr) || 0), 0)
+    givenSheetRows.reduce((s, r) => s + (Number(r.netSalaryNpr) || 0), 0)
   );
   const salaryTaxNpr = round2(
-    paidSheetRows.reduce((s, r) => s + (Number(r.taxNpr) || 0), 0)
+    givenSheetRows.reduce((s, r) => s + (Number(r.taxNpr) || 0), 0)
   );
+  // Approved-but-not-Paid salary has no ledger voucher yet, so add it on top of the
+  // ledger expenses for the Total Expenses card (net + tax = gross salary cost).
+  const approvedUnpostedSalaryNpr = round2(
+    givenSheetRows
+      .filter((r) => r.status === "APPROVED")
+      .reduce((s, r) => s + (Number(r.netSalaryNpr) || 0) + (Number(r.taxNpr) || 0), 0)
+  );
+  const dashboardExpensesNpr = round2(ledgerExpenseNpr + approvedUnpostedSalaryNpr);
   const directExpenseNpr = round2(bucketTotals.direct);
   const indirectExpenseNpr = round2(bucketTotals.indirect);
   // Whatever is left (refunds, depreciation, salary vouchers not on the sheet…) so the
   // lines still add up to Total Expenses.
   const otherExpenseNpr = round2(
-    ledgerExpenseNpr - salaryGivenNpr - salaryTaxNpr - directExpenseNpr - indirectExpenseNpr
+    dashboardExpensesNpr - salaryGivenNpr - salaryTaxNpr - directExpenseNpr - indirectExpenseNpr
   );
   const expenseBreakdown = [
     { label: "Salary given (salary sheet)", value: salaryGivenNpr },
@@ -642,7 +652,7 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
         change: `FY ${currentFiscalYearBs} · Received NPR ${fyMoneyInNpr.toLocaleString("en-IN")} + Paid out NPR ${fyMoneyOutNpr.toLocaleString("en-IN")}`
       },
       { label: "Total Income", value: ledgerIncomeNpr },
-      { label: "Total Expenses", value: ledgerExpenseNpr, breakdown: expenseBreakdown },
+      { label: "Total Expenses", value: dashboardExpensesNpr, breakdown: expenseBreakdown },
       { label: "Cash Balance", value: cashBalanceNpr },
       { label: "Bank Balance", value: bankBalanceNpr },
       {
@@ -687,7 +697,9 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
     todayDepositNpr,
     monthlyDepositNpr,
     totalIncomeNpr: ledgerIncomeNpr,
-    totalExpensesNpr: ledgerExpenseNpr,
+    totalExpensesNpr: dashboardExpensesNpr,
+    /** Ledger-only expenses (excludes approved salary not yet marked Paid). */
+    ledgerExpensesNpr: ledgerExpenseNpr,
     expenseBreakdown,
     /** Register-based totals, kept for reference (they include records without a voucher). */
     registerIncomeNpr: totalIncomeNpr,
