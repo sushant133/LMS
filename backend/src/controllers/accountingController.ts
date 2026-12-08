@@ -487,18 +487,36 @@ export const getAccountingDashboard = asyncHandler(async (req: Request, res: Res
   for (const row of expenseBySource) {
     bucketTotals[expenseBucket(String(row._id.ref ?? ""), String(row._id.code))] += row.amount;
   }
-  const salaryExpenseNpr = round2(bucketTotals.salary);
+  // Salary given comes from the salary sheet itself: net salary of every PAID row
+  // (teachers + staff). The tax withheld on those rows is part of the salary cost, so
+  // it is shown on its own line from the same rows.
+  const paidSheetRows = await SalaryPayment.find({
+    schoolId,
+    isDeleted: false,
+    status: "PAID"
+  })
+    .select("netSalaryNpr taxNpr")
+    .lean();
+  const salaryGivenNpr = round2(
+    paidSheetRows.reduce((s, r) => s + (Number(r.netSalaryNpr) || 0), 0)
+  );
+  const salaryTaxNpr = round2(
+    paidSheetRows.reduce((s, r) => s + (Number(r.taxNpr) || 0), 0)
+  );
   const directExpenseNpr = round2(bucketTotals.direct);
   const indirectExpenseNpr = round2(bucketTotals.indirect);
+  // Whatever is left (refunds, depreciation, salary vouchers not on the sheet…) so the
+  // lines still add up to Total Expenses.
   const otherExpenseNpr = round2(
-    ledgerExpenseNpr - salaryExpenseNpr - directExpenseNpr - indirectExpenseNpr
+    ledgerExpenseNpr - salaryGivenNpr - salaryTaxNpr - directExpenseNpr - indirectExpenseNpr
   );
   const expenseBreakdown = [
-    { label: "Salary given", value: salaryExpenseNpr },
+    { label: "Salary given (salary sheet)", value: salaryGivenNpr },
+    ...(salaryTaxNpr > 0 ? [{ label: "Salary tax withheld", value: salaryTaxNpr }] : []),
     { label: "Direct expenses", value: directExpenseNpr },
     { label: "Indirect expenses", value: indirectExpenseNpr },
     ...(Math.abs(otherExpenseNpr) >= 0.01
-      ? [{ label: "Other (refunds, depreciation…)", value: otherExpenseNpr }]
+      ? [{ label: "Other expenses", value: otherExpenseNpr }]
       : [])
   ];
   const cashBalanceNpr = round2(ledgerNet(SYSTEM_ACCOUNT_CODES.CASH));
